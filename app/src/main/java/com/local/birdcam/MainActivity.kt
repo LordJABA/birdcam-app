@@ -1,0 +1,526 @@
+package com.local.birdcam
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.os.Bundle
+import android.provider.MediaStore
+import android.util.Range
+import android.view.View
+import android.widget.Button
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var previewView: PreviewView
+    private lateinit var statusText: TextView
+    private lateinit var focusSeekBar: SeekBar
+    private lateinit var thresholdSeekBar: SeekBar
+    private lateinit var shutterModeBtn: Button
+    private lateinit var armBtn: Button
+    private lateinit var lensBtn: Button
+    private lateinit var roiXBar: SeekBar
+    private lateinit var roiYBar: SeekBar
+    private lateinit var roiWBar: SeekBar
+    private lateinit var roiHBar: SeekBar
+
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private var cameraProvider: ProcessCameraProvider? = null
+    private lateinit var cameraExecutor: ExecutorService
+
+    // FOCUS UNITS (the critical fix):
+    //   LENS_INFO_MINIMUM_FOCUS_DISTANCE is in METERS (closest focusable distance)
+    //   LENS_FOCUS_DISTANCE is in DIOPTERS (1/meters). Valid range ~ 0 .. 1/minFocusMeters.
+    private var minFocusMeters = 0.15f
+    private var maxFocusDiopters = 1f / 0.15f // ~6.67D fallback
+    private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
+    private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+
+    private var motionThreshold = 22 // luma delta 0-255
+    private var minChangedPixelsRatio = 0.008 // 0.8% of ROI samples must move
+
+    // Motion region of interest as fractions of frame (0..1). Default: full frame.
+    private var roiLeft = 0f
+    private var roiTop = 0f
+    private var roiWidth = 1f
+    private var roiHeight = 1f
+
+    // Shutter options in nanoseconds (fast speeds freeze bird motion; ISO stays manual-floating)
+    private val shutterOptions = listOf(
+        "1/2000s" to 500_000L,
+        "1/1000s" to 1_000_000L,
+        "1/500s" to 2_000_000L,
+        "Auto" to 0L
+    )
+    private var shutterIndex = 1
+
+    // Lens switching: every back-facing camera the device exposes (main, ultrawide, tele...)
+    // Pair = cameraId to human label (focal length + camera id)
+    private val backLenses = mutableListOf<Pair<String, String>>()
+    private var lensIndex = 0
+
+    private val isArmed = AtomicBoolean(false)
+    private val isCapturing = AtomicBoolean(false)
+    private val lastShotTimestamp = AtomicLong(0L)
+    private val cooldownMs = 700L // Minimum interval between shots
+    private var shotCount = 0
+
+    private lateinit var motionAnalyzer: MotionAnalyzer
+
+    private val requestPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) startCamera() else finish()
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        previewView = findViewById(R.id.previewView)
+        statusText = findViewById(R.id.statusText)
+        focusSeekBar = findViewById(R.id.focusSeekBar)
+        thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
+        shutterModeBtn = findViewById(R.id.shutterModeBtn)
+        armBtn = findViewById(R.id.armBtn)
+        lensBtn = findViewById(R.id.lensBtn)
+        roiXBar = findViewById(R.id.roiXBar)
+        roiYBar = findViewById(R.id.roiYBar)
+        roiWBar = findViewById(R.id.roiWBar)
+        roiHBar = findViewById(R.id.roiHBar)
+
+        cameraExecutor = Executors.newSingleThreadExecutor()
+        motionAnalyzer = MotionAnalyzer()
+
+        setupControls()
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            startCamera()
+        } else {
+            requestPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun setupControls() {
+        focusSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                currentFocusDiopters = (progress / 1000f) * maxFocusDiopters
+                applyManualCamera2Settings()
+                updateStatus()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        thresholdSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                motionThreshold = progress.coerceAtLeast(5)
+                updateStatus()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        val roiListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                when (sb?.id) {
+                    R.id.roiXBar -> roiLeft = progress / 100f
+                    R.id.roiYBar -> roiTop = progress / 100f
+                    R.id.roiWBar -> roiWidth = progress / 100f
+                    R.id.roiHBar -> roiHeight = progress / 100f
+                    else -> Unit
+                }
+                motionAnalyzer.reset() // drop one frame so ROI edges don't cause a spike
+                updateStatus()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        }
+        roiXBar.setOnSeekBarChangeListener(roiListener)
+        roiYBar.setOnSeekBarChangeListener(roiListener)
+        roiWBar.setOnSeekBarChangeListener(roiListener)
+        roiHBar.setOnSeekBarChangeListener(roiListener)
+
+        shutterModeBtn.setOnClickListener {
+            shutterIndex = (shutterIndex + 1) % shutterOptions.size
+            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
+            applyManualCamera2Settings()
+            updateStatus()
+        }
+
+        armBtn.setOnClickListener {
+            val nextState = !isArmed.get()
+            isArmed.set(nextState)
+            armBtn.text = if (nextState) "DISARM" else "ARM"
+            updateStatus()
+        }
+
+        lensBtn.setOnClickListener {
+            if (backLenses.size < 2) return@setOnClickListener
+            lensIndex = (lensIndex + 1) % backLenses.size
+            bindSelectedLens()
+            Toast.makeText(this, "Lens: ${backLenses[lensIndex].second}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun startCamera() {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+        cameraProviderFuture.addListener({
+            val provider = cameraProviderFuture.get()
+            cameraProvider = provider
+            discoverBackLenses(provider)
+            // Only worth showing the switcher when the phone actually has 2+ back lenses
+            lensBtn.visibility = if (backLenses.size > 1) View.VISIBLE else View.GONE
+            bindSelectedLens()
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun discoverBackLenses(provider: ProcessCameraProvider) {
+        backLenses.clear()
+        for (info in provider.availableCameraInfos) {
+            val camId = Camera2CameraInfo.from(info).cameraId
+            val facing = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                CameraCharacteristics.LENS_FACING
+            )
+            if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue
+            val focalMm = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS
+            )
+            val label = if (focalMm != null && focalMm.isNotEmpty()) "${focalMm[0]}mm" else "back"
+            backLenses.add(camId to "$label [cam $camId]")
+        }
+        if (backLenses.isEmpty()) {
+            // Should not happen (we hold CAMERA permission and bound DEFAULT_BACK before),
+            // but never leave the switcher with an empty list.
+            backLenses.add("0" to "back [cam 0]")
+        }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun bindSelectedLens() {
+        val provider = cameraProvider ?: return
+        val chosen = backLenses.getOrNull(lensIndex) ?: backLenses.first()
+        val chosenId = chosen.first
+
+        // Pin CameraX to exactly this camera id (DEFAULT_BACK_CAMERA would
+        // always resolve to the phone's default logical lens)
+        val selector = CameraSelector.Builder()
+            .addCameraFilter { cameraInfos ->
+                cameraInfos.filter { Camera2CameraInfo.from(it).cameraId == chosenId }
+            }
+            .build()
+
+        val preview = Preview.Builder().build().also {
+            it.surfaceProvider = previewView.surfaceProvider
+        }
+
+        // CAPTURE_MODE_MINIMIZE_LATENCY disables multi-frame HDR stacking
+        // so fast-moving birds don't ghost or miss the frame
+        val capture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setJpegQuality(95)
+            .build()
+        imageCapture = capture
+
+        val imageAnalyzer = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+            .also { it.setAnalyzer(cameraExecutor, motionAnalyzer) }
+
+        try {
+            provider.unbindAll()
+            camera = provider.bindToLifecycle(this, selector, preview, capture, imageAnalyzer)
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Cannot bind lens ${chosen.second}: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        camera?.let { cam ->
+            val info = Camera2CameraInfo.from(cam.cameraInfo)
+
+            val minFocus = info.getCameraCharacteristic(
+                CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE
+            )
+            if (minFocus != null && minFocus > 0f) {
+                minFocusMeters = minFocus
+            } else {
+                minFocusMeters = 0.15f
+                Toast.makeText(
+                    this,
+                    "LENS_INFO_MINIMUM_FOCUS_DISTANCE not reported - using 0.15 m fallback",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            maxFocusDiopters = 1f / minFocusMeters
+
+            hardwareLevel = info.getCameraCharacteristic(
+                CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL
+            ) ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+
+            if (hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY) {
+                Toast.makeText(
+                    this,
+                    "LEGACY camera HAL: manual focus lock will NOT work on this device",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
+            // Keep the user's diopter setting if the new lens reaches it; clamp otherwise.
+            // Diopters are physical (1/m), so the same perch distance stays in range.
+            currentFocusDiopters = currentFocusDiopters.coerceIn(0f, maxFocusDiopters)
+            focusSeekBar.progress =
+                ((currentFocusDiopters / maxFocusDiopters) * 1000).toInt().coerceIn(0, 1000)
+
+            applyManualCamera2Settings()
+            updateStatus()
+        }
+
+        lensBtn.text = "Lens: ${chosen.second}"
+        motionAnalyzer.reset() // sensor resolution may change with the lens; drop one frame
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyManualCamera2Settings() {
+        val cam = camera ?: return
+        val control = Camera2CameraControl.from(cam.cameraControl)
+        val info = Camera2CameraInfo.from(cam.cameraInfo)
+
+        val builder = CaptureRequestOptions.Builder()
+            // Lock manual focus so window glass reflections never pull focus
+            .setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                CaptureRequest.CONTROL_AF_MODE_OFF
+            )
+            .setCaptureRequestOption(
+                CaptureRequest.LENS_FOCUS_DISTANCE,
+                currentFocusDiopters.coerceIn(0f, maxFocusDiopters)
+            )
+
+        val selectedExposureNs = shutterOptions[shutterIndex].second
+        if (selectedExposureNs > 0L) {
+            val exposureRange: Range<Long>? = info.getCameraCharacteristic(
+                CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
+            )
+            val exposure = if (exposureRange != null) {
+                selectedExposureNs.coerceIn(exposureRange.lower, exposureRange.upper)
+            } else {
+                selectedExposureNs
+            }
+
+            val isoRange: Range<Int>? = info.getCameraCharacteristic(
+                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+            )
+            val iso = if (isoRange != null) {
+                800.coerceIn(isoRange.lower, isoRange.upper) // raise to 1600-3200 if overcast
+            } else {
+                800
+            }
+
+            // Lock fast shutter speed with fixed ISO (AE fully off, no auto brightness compensation)
+            builder
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_MODE,
+                    CaptureRequest.CONTROL_AE_MODE_OFF
+                )
+                .setCaptureRequestOption(
+                    CaptureRequest.SENSOR_EXPOSURE_TIME,
+                    exposure
+                )
+                .setCaptureRequestOption(
+                    CaptureRequest.SENSOR_SENSITIVITY,
+                    iso
+                )
+        } else {
+            // "Auto": let the device run AE; manual exposure keys are dropped with the rebuild
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_MODE,
+                CaptureRequest.CONTROL_AE_MODE_ON
+            )
+        }
+
+        control.setCaptureRequestOptions(builder.build())
+    }
+
+    private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
+        private var prevLuma: ByteArray? = null
+
+        fun reset() {
+            prevLuma = null
+        }
+
+        override fun analyze(image: ImageProxy) {
+            try {
+                val yPlane = image.planes[0]
+                val buffer = yPlane.buffer
+                val rowStride = yPlane.rowStride
+                val width = image.width
+                val height = image.height
+
+                // Subsample every 4th pixel for low CPU load and noise immunity
+                val step = 4
+                val sampledW = (width + step - 1) / step
+                val sampledH = (height + step - 1) / step
+                val totalSamples = sampledW * sampledH
+                val currentLuma = ByteArray(totalSamples)
+
+                var idx = 0
+                var y = 0
+                while (y < height) {
+                    val rowOffset = y * rowStride
+                    var x = 0
+                    while (x < width) {
+                        if (idx < totalSamples && rowOffset + x < buffer.limit()) {
+                            currentLuma[idx++] = buffer.get(rowOffset + x)
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+
+                val previous = prevLuma
+                prevLuma = currentLuma
+
+                if (previous == null || previous.size != currentLuma.size) return
+                if (!isArmed.get() || isCapturing.get()) return
+
+                val now = System.currentTimeMillis()
+                if (now - lastShotTimestamp.get() < cooldownMs) return
+
+                // ROI in sampled-pixel coordinates, clamped to the sampled grid
+                val rLeft = (roiLeft * sampledW).toInt().coerceIn(0, sampledW)
+                val rTop = (roiTop * sampledH).toInt().coerceIn(0, sampledH)
+                val rRight = ((roiLeft + roiWidth) * sampledW).toInt().coerceIn(rLeft, sampledW)
+                val rBottom = ((roiTop + roiHeight) * sampledH).toInt().coerceIn(rTop, sampledH)
+                val roiSamples = (rRight - rLeft) * (rBottom - rTop)
+                if (roiSamples <= 0) return
+
+                var changedPixels = 0
+                for (yy in rTop until rBottom) {
+                    val rowBase = yy * sampledW
+                    for (xx in rLeft until rRight) {
+                        val i = rowBase + xx
+                        val diff = abs(
+                            (currentLuma[i].toInt() and 0xFF) - (previous[i].toInt() and 0xFF)
+                        )
+                        if (diff > motionThreshold) changedPixels++
+                    }
+                }
+
+                val changedRatio = changedPixels.toDouble() / roiSamples
+                if (changedRatio >= minChangedPixelsRatio) {
+                    lastShotTimestamp.set(now)
+                    takeBirdPhoto()
+                }
+            } finally {
+                image.close()
+            }
+        }
+    }
+
+    private fun takeBirdPhoto() {
+        val capture = imageCapture ?: return
+        if (!isCapturing.compareAndSet(false, true)) return
+
+        val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+            .format(System.currentTimeMillis())
+
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "TIT_$name")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
+        }
+
+        val outputOptions = ImageCapture.OutputFileOptions.Builder(
+            contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            contentValues
+        ).build()
+
+        capture.takePicture(
+            outputOptions,
+            cameraExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    isCapturing.set(false)
+                    shotCount++
+                    runOnUiThread { updateStatus() }
+                }
+
+                override fun onError(exc: ImageCaptureException) {
+                    isCapturing.set(false)
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Capture error: ${exc.message}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        )
+    }
+
+    private fun updateStatus() {
+        val state = if (isArmed.get()) "ARMED" else "DISARMED"
+        val approxMeters = if (currentFocusDiopters > 0.05f) {
+            String.format(Locale.US, "%.2fm", 1f / currentFocusDiopters)
+        } else {
+            "Inf"
+        }
+        val hw = when (hardwareLevel) {
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY!!"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+            else -> "LEVEL_3"
+        }
+        val roi = String.format(
+            Locale.US,
+            "%.0f%%x%.0f%%@%.0f,%.0f",
+            roiWidth * 100f,
+            roiHeight * 100f,
+            roiLeft * 100f,
+            roiTop * 100f
+        )
+        statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
+            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | Shots $shotCount"
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cameraExecutor.shutdown()
+    }
+}
