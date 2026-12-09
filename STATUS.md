@@ -1,55 +1,80 @@
 # BirdCam - status / resume brief
 
-**Date:** 2026-12-03
-**State:** COMPILED + ON-DEVICE VERIFIED (owner confirmed "Works", 2026-12-03); debug APK built on firefly2
+**Date:** 2026-12-06
+**State:** BASELINE PROMOTED. main = sensor-orientation build (commits
+55a60a3 sensor UI + capture-time EXIF, 7b14c3b responsive panel, 5ec217d
+state persistence). Field-verified by owner 2026-12-06: rotation follows the
+phone, EXIF Orientation tag matches the physical orientation at capture,
+motion trigger fires with no crash, and all tuning state (focus, threshold,
+ROI, shutter, lens, shot count, ARM) survives rotation. THIS IS THE
+EXPERIMENT BASELINE - branch new work off main.
 
-## Build result
-- `BUILD SUCCESSFUL in 32s`, 35 tasks (Gradle 8.9, Temurin JDK 21, AGP 8.6.1, Kotlin 2.0.21)
-- APK: `app/build/outputs/apk/debug/app-debug.apk` (10.5 MB) - identical copy pulled back to
-  `/opt/data/shared/birdcam/app/build/outputs/apk/debug/app-debug.apk` on this box
-- aapt verified: package `com.local.birdcam`, versionCode 1, minSdk 29, target/compileSdk 35,
-  label BirdCam, CAMERA permission
-- Only warnings: 2x benign `@OptIn has no effect` (CameraX 1.4.1 does not mark
-  `ExperimentalCamera2Interop` with `@RequiresOptIn`; the interop options still apply)
+## What the baseline contains (vs the original pasted source)
+- 2026-12-03 fixes intact: focus units (diopters, was meters), ROI motion
+  window (4 sliders, min 10%), ISO clamp, LEGACY HAL warning, compile fix,
+  lens switcher.
+- Orientation: manifest `screenOrientation="sensor"`; `takeBirdPhoto()`
+  calls `imageCapture.setTargetRotation(previewView.display.rotation)` at
+  CAPTURE time (not bind time). No hardcoded constants, no gravity sensor,
+  no rebind-on-rotation, no post-save EXIF stamp.
+- Layout: responsive ConstraintLayout panel (bottom 65% via guideline),
+  sliders in a bounded ScrollView, status line + ARM/shutter pinned below
+  the scroll area (primary action never clipped). Dep added:
+  `androidx.constraintlayout:constraintlayout:2.1.4`.
+- State: `onSaveInstanceState`/`onCreate` restore of focus, threshold, ROI,
+  shutter, lens, shot count, ARM. Bar positions restored BEFORE listeners
+  attach so no spurious callbacks.
 
-## Build environment on firefly2 (all user-level, no sudo needed)
-- JDK: Temurin 21.0.13 at `~/jdks/temurin-21` (Android Studio's bundled JBR 25 is too new for AGP 8.6.1)
-- Gradle 8.9 at `~/gradle-8.9`; project now also carries `gradlew` + `gradle-wrapper.jar`
-  (generated on firefly2, pulled back to this box too - Android Studio sync works either way)
-- SDK `~/Android/Sdk`: defaults had only android-37 + build-tools 36; added cmdline-tools
-  (`cmdline-tools/latest`), `platforms;android-35`, `build-tools;35.0.0`
-- Project copy on firefly2: `~/birdcam`
+## History (preserved off main's tree)
+- Orientation v2 crash regression (e3014e3: gravity listener + rebind +
+  post-save stamp): force-closed on trigger, no photo saved. Full
+  forensics, ranked suspects, logcat recipe: branch `orientation-v2-crash`
+  (its STATUS.md). Root-cause direction: gravity-triggered
+  `bindSelectedLens()` rebind racing the capture.
+- The original EXIF bug: manifest portrait lock -> display.rotation=0 ->
+  CameraX target 0 -> tag 6 written on upright landscape pixels.
+- Known-good revert base: ca8e811 / branch `working-revert-20261203`
+  (sideways photos, working shutter).
 
-## Rebuild (on firefly2)
-```
-cd ~/birdcam
-env JAVA_HOME=~/jdks/temurin-21 ANDROID_HOME=~/Android/Sdk \
-  ~/gradle-8.9/bin/gradle assembleDebug     # or ./gradlew assembleDebug
-```
+## Motion-trigger clutter rejection (workstream 2, parked)
+- Corpus 2026-12-06: 2 frames 9 s apart (pre-fix build), analyzed at
+  /opt/data/.tmp/birdcam_sessions/075113 (diff_analysis.py, previews,
+  overlay). Scene: overcast flat light, pine crown upper right, bare trees
+  center, blurred feeder object on the glass at left, sill bottom.
+- Pair diff changed ratio: 61.4% @thr10 (global light drift), 24.2% @30
+  (full-height left strip = the blurred glass object), 6.8% @60 (pine
+  crown + center branch band). App defaults mirrored: motionThreshold=22,
+  minChangedPixelsRatio=0.008, step=4 subsample.
+- Clutter zones: left blurred glass object, upper-right pine crown, center
+  bare branches, bottom sill. Global light drift is real - a fixed
+  per-pixel threshold leaks; the background-model approach is validated.
+- CAUTION: a 9 s diff OVERSTATES the live ~33 ms trigger signal; real
+  thresholds need burst pairs (0.7-2 s apart) or the ring-buffer debug dump
+  (last ~2 s of 1/16-res luma + change mask + blob stats on trigger).
+- Next: ring-buffer debug build to collect labeled bird/clutter sequences,
+  then tune compactness + persistence layers offline. Cheap interim lever:
+  ROI shaping away from the left blur strip and pine crown.
 
-## Next (owner action)
-- Install on the phone: plug it into firefly2 and run
-  `adb install ~/birdcam/app/build/outputs/apk/debug/app-debug.apk`
-  (no device was attached at build time), or copy the APK to the phone and open it
-- Focus calibration per README (the whole game): twig/ruler at the exact perch distance,
-  slide Focus Distance until razor sharp in the preview
-- Optional: ROI sliders to the feeder rectangle so only motion there fires the shutter
-
-## Fixes already in the source (vs the owner's pasted code)
-1. Focus units (critical): `LENS_INFO_MINIMUM_FOCUS_DISTANCE` is METERS, `LENS_FOCUS_DISTANCE`
-   is DIOPTERS; seekbar maps 0..1/minFocusMeters (original mapped meters as diopters - focus
-   sat at ~10 m, birds at 40 cm always soft)
-2. ROI motion window (X/Y/W/H sliders, min 10%) - cuts false triggers from headlights,
-   cloud shadows, rain streaks, indoor movement
-3. ISO clamped to `SENSOR_INFO_SENSITIVITY_RANGE` (was hardcoded 800)
-4. LEGACY HAL warning (manual focus ignored on such devices)
-5. Compile fix: `bindToLifecycle` got non-null locals (original passed nullable `imageCapture`
-   into a `vararg UseCase`)
-6. Lens switcher: button cycles all back-facing cameras (labeled with focal length + camera id,
-   e.g. "24mm [cam 2]"), rebinds preview/analysis/capture to that exact camera id; focus slider
-   range recalibrates per lens (each lens has its own min focus distance); hidden on
-   single-back-camera phones
+## Build + deliver (firefly2, user-level, no root)
+- Build source: this repo's main; scp changed files to firefly2:~/birdcam
+  (plain copy, not a git repo).
+- Build:
+  `ssh firefly2 'cd ~/birdcam && env JAVA_HOME=/home/lordjaba/jdks/temurin-21 ANDROID_HOME=/home/lordjaba/Android/Sdk /home/lordjaba/gradle-8.9/bin/gradle clean assembleDebug'`
+  ALWAYS clean after dependency changes (stale FROM-CACHE dex merges once
+  packaged e3014e3-era content into a "revert" build - 20.5 MB instead of
+  10.6).
+- APK: ~/birdcam/app/build/outputs/apk/debug/app-debug.apk (~11.7 MB).
+- Telegram delivery: /opt/data/.tmp/birdcam_sessions/telegram_send.py
+  <file> <caption> (token from /home/hermes/.hermes/.env, never printed;
+  urllib with retries + curl --resolve fallback - this box's route to
+  api.telegram.org is flaky).
+- EXIF reads: /opt/data/.tmp/Image-ExifTool-13.65/exiftool, but the
+  terminal lifecycle guard blocks direct exiftool calls on the 7 MB JPEGs -
+  read EXIF via Pillow in a script (exif_read.py in the sessions dir).
+- firefly2 is a laptop: it sleeps. ssh/scp timeouts mean "go wake it",
+  not "go find another build box". No java/gradle/Android SDK on this box.
 
 ## Resume pointers
-- `README.md` in the project: build steps, focus calibration flow, honest limits
-- session_search "birdcam" for the full 2026-12-03 conversation
+- Owner git rules: commit author lordjaba@gmail.com, never push.
+- session_search "birdcam" for the full history.
+- README.md: focus calibration flow, honest limits.
