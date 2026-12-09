@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Responsive control panel: preview full-bleed behind; tuning panel capped
+     to the bottom 65% of any rotation; sliders scroll inside their area;
+     status line and the ARM/shutter buttons are pinned below the scroll
+     area so the primary action is never clipped or buried. -->
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000"
@@ -7,130 +12,171 @@
 
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
-    <LinearLayout
-        android:layout_width="match_parent"
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guidePanelTop"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.35" />
+
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/controlPanel"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
         android:background="#AA000000"
-        android:orientation="vertical"
-        android:padding="14dp">
+        android:padding="14dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@id/guidePanelTop">
+
+        <ScrollView
+            android:id="@+id/controlScroll"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:fillViewport="true"
+            android:scrollbars="vertical"
+            app:layout_constraintBottom_toTopOf="@id/statusText"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="0dp"
+                    android:text="Focus Distance (Left = Infinity, Right = Macro)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/focusSeekBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="1000"
+                    android:progress="0" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Motion Sensitivity (Left = Hair-trigger, Right = Less sensitive)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/thresholdSeekBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="22" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Motion region of interest - X offset % (left edge of window)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/roiXBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="0" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Motion region of interest - Y offset % (top edge)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/roiYBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:progress="0" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Motion region of interest - Width % (min 10)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/roiWBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:min="10"
+                    android:progress="100" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Motion region of interest - Height % (min 10)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/roiHBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="100"
+                    android:min="10"
+                    android:progress="100" />
+
+                <Button
+                    android:id="@+id/lensBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:layout_marginBottom="6dp"
+                    android:text="Lens" />
+            </LinearLayout>
+        </ScrollView>
 
         <TextView
             android:id="@+id/statusText"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
             android:text="DISARMED | Focus: 2.20 diopters"
             android:textColor="#00FF88"
-            android:textSize="13sp" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Focus Distance (Left = Infinity, Right = Macro)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/focusSeekBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="1000"
-            android:progress="0" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Motion Sensitivity (Left = Hair-trigger, Right = Less sensitive)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/thresholdSeekBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="100"
-            android:progress="22" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Motion region of interest - X offset % (left edge of window)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/roiXBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="100"
-            android:progress="0" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Motion region of interest - Y offset % (top edge)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/roiYBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="100"
-            android:progress="0" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Motion region of interest - Width % (min 10)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/roiWBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="100"
-            android:min="10"
-            android:progress="100" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Motion region of interest - Height % (min 10)"
-            android:textColor="#CCCCCC"
-            android:textSize="12sp" />
-
-        <SeekBar
-            android:id="@+id/roiHBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="100"
-            android:min="10"
-            android:progress="100" />
-
-        <Button
-            android:id="@+id/lensBtn"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="10dp"
-            android:text="Lens" />
+            android:textSize="13sp"
+            app:layout_constraintBottom_toTopOf="@id/buttonRow"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/controlScroll" />
 
         <LinearLayout
-            android:layout_width="match_parent"
+            android:id="@+id/buttonRow"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/statusText">
 
             <Button
                 android:id="@+id/shutterModeBtn"
@@ -147,5 +193,5 @@
                 android:layout_weight="1"
                 android:text="ARM" />
         </LinearLayout>
-    </LinearLayout>
-</FrameLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>
