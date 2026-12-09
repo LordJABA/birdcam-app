@@ -8,6 +8,7 @@ import android.hardware.camera2.CaptureRequest
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Range
+import android.view.Surface
 import android.view.View
 import android.widget.Button
 import android.widget.SeekBar
@@ -469,6 +470,11 @@ class MainActivity : AppCompatActivity() {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             contentValues
         ).build()
+
+        // Capture-time orientation: target the CURRENT display rotation so the
+        // EXIF tag matches the phone's physical orientation at the shutter
+        // (activity is sensor-driven; no hardcoded mount constants).
+        capture.setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
 
         capture.takePicture(
             outputOptions,
