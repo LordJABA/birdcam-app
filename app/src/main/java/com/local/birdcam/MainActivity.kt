@@ -119,6 +119,33 @@ class MainActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
 
+        // Restore tuning state across config changes (rotation). Fields first,
+        // then bar positions BEFORE setupControls attaches listeners, so the
+        // programmatic setProgress calls fire no spurious callbacks.
+        savedInstanceState?.let { s ->
+            currentFocusDiopters = s.getFloat("focusDiopters", currentFocusDiopters)
+            motionThreshold = s.getInt("motionThreshold", motionThreshold)
+            roiLeft = s.getFloat("roiLeft", 0f)
+            roiTop = s.getFloat("roiTop", 0f)
+            roiWidth = s.getFloat("roiWidth", 1f)
+            roiHeight = s.getFloat("roiHeight", 1f)
+            shutterIndex = s.getInt("shutterIndex", 1)
+            lensIndex = s.getInt("lensIndex", 0)
+            shotCount = s.getInt("shotCount", 0)
+            if (s.getBoolean("armed", false)) {
+                isArmed.set(true)
+                armBtn.text = "DISARM"
+            }
+            focusSeekBar.progress = s.getInt("focusProgress", 0)
+            thresholdSeekBar.progress = s.getInt("thresholdProgress", 22)
+            roiXBar.progress = (roiLeft * 100).toInt()
+            roiYBar.progress = (roiTop * 100).toInt()
+            roiWBar.progress = (roiWidth * 100).toInt()
+            roiHBar.progress = (roiHeight * 100).toInt()
+            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
+            updateStatus()
+        }
+
         setupControls()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -128,6 +155,22 @@ class MainActivity : AppCompatActivity() {
         } else {
             requestPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("focusProgress", focusSeekBar.progress)
+        outState.putFloat("focusDiopters", currentFocusDiopters)
+        outState.putInt("thresholdProgress", thresholdSeekBar.progress)
+        outState.putInt("motionThreshold", motionThreshold)
+        outState.putFloat("roiLeft", roiLeft)
+        outState.putFloat("roiTop", roiTop)
+        outState.putFloat("roiWidth", roiWidth)
+        outState.putFloat("roiHeight", roiHeight)
+        outState.putInt("shutterIndex", shutterIndex)
+        outState.putInt("lensIndex", lensIndex)
+        outState.putInt("shotCount", shotCount)
+        outState.putBoolean("armed", isArmed.get())
     }
 
     private fun setupControls() {
