@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Range
 import android.view.Surface
 import android.view.View
@@ -63,6 +64,18 @@ class MainActivity : AppCompatActivity() {
     private var maxFocusDiopters = 1f / 0.15f // ~6.67D fallback
     private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+
+    // Focus bracketing burst: on trigger, fire 1 + stops.size shots back to
+    // back at MINIMIZE_LATENCY. Shot "a" uses the CURRENT calibrated focus
+    // (seekbar) so the perched/arrival case is unchanged; shots b..d use the
+    // fixed corridor stops below, covering the approach path from the far
+    // tree (~3 m) down toward the perch (~0.3 m). At f/1.8 depth of field is
+    // only about +/-20% at these ranges, so the corridor needs stops. All
+    // frames are kept (TIT_<ts>_a/b/c/d) - cull by hand or with the offline
+    // scorer; no in-app auto-delete. Retune stops from field bursts.
+    private val focusBurstStopsMeters = listOf(0.8f, 1.5f, 2.5f)
+    private var burstIndex = -1 // -1 = not in burst
+    private var burstName = ""
 
     private var motionThreshold = 22 // luma delta 0-255
     private var minChangedPixelsRatio = 0.008 // 0.8% of ROI samples must move
@@ -358,7 +371,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun applyManualCamera2Settings() {
+    private fun applyManualCamera2Settings(diopters: Float = currentFocusDiopters) {
         val cam = camera ?: return
         val control = Camera2CameraControl.from(cam.cameraControl)
         val info = Camera2CameraInfo.from(cam.cameraInfo)
@@ -371,7 +384,7 @@ class MainActivity : AppCompatActivity() {
             )
             .setCaptureRequestOption(
                 CaptureRequest.LENS_FOCUS_DISTANCE,
-                currentFocusDiopters.coerceIn(0f, maxFocusDiopters)
+                diopters.coerceIn(0f, maxFocusDiopters)
             )
 
         val selectedExposureNs = shutterOptions[shutterIndex].second
@@ -499,11 +512,29 @@ class MainActivity : AppCompatActivity() {
         val capture = imageCapture ?: return
         if (!isCapturing.compareAndSet(false, true)) return
 
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+        // Focus bracketing burst: shot "a" at the current calibrated focus,
+        // then one shot per corridor stop. Focus is restored and the capture
+        // guard released when the burst completes or fails.
+        burstName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
             .format(System.currentTimeMillis())
+        burstIndex = 0
+        captureBurstFrame(capture)
+    }
+
+    private fun captureBurstFrame(capture: ImageCapture) {
+        if (burstIndex < 0) return // burst aborted
+        val suffix = ('a'.code + burstIndex).toChar().toString()
+
+        // Shot a keeps the calibrated focus; shots b..d switch to corridor
+        // stops. LENS_FOCUS_DISTANCE is a per-frame request field, so no
+        // session reconfiguration is needed between burst frames.
+        val stopMeters = focusBurstStopsMeters.getOrNull(burstIndex - 1)
+        if (stopMeters != null) {
+            applyManualCamera2Settings(1f / stopMeters)
+        }
 
         val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "TIT_$name")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "TIT_${burstName}$suffix")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
         }
@@ -514,33 +545,40 @@ class MainActivity : AppCompatActivity() {
             contentValues
         ).build()
 
-        // Capture-time orientation: target the CURRENT display rotation so the
-        // EXIF tag matches the phone's physical orientation at the shutter
-        // (activity is sensor-driven; no hardcoded mount constants).
+        // Capture-time orientation (baseline behavior, unchanged).
         capture.setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
+
+        Log.d(TAG, "Burst frame $suffix focus=${if (stopMeters != null) "1/${stopMeters}m" else "seekbar"}")
 
         capture.takePicture(
             outputOptions,
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    isCapturing.set(false)
                     shotCount++
-                    runOnUiThread { updateStatus() }
+                    if (burstIndex < focusBurstStopsMeters.size) {
+                        burstIndex++
+                        captureBurstFrame(capture)
+                    } else {
+                        finishBurst()
+                    }
                 }
 
                 override fun onError(exc: ImageCaptureException) {
-                    isCapturing.set(false)
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Capture error: ${exc.message}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    Log.w(TAG, "Burst frame $suffix failed: ${exc.message}")
+                    finishBurst()
                 }
             }
         )
+    }
+
+    private fun finishBurst() {
+        // Restore the calibrated focus so the next trigger starts from the
+        // seekbar value again.
+        applyManualCamera2Settings()
+        isCapturing.set(false)
+        burstIndex = -1
+        runOnUiThread { updateStatus() }
     }
 
     private fun updateStatus() {
@@ -571,5 +609,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
+    }
+
+    companion object {
+        private const val TAG = "BirdCam"
     }
 }
