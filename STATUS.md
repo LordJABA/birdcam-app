@@ -59,6 +59,33 @@ EXPERIMENT BASELINE - branch new work off main.
   brightness, (3) burst frames equal brightness, (4) lens switch remaps option
   lists, (5) rotation restores exposure.
 
+## Self-describing photos + corridor retune (workstream 4, 2026-12-14)
+- Owner feedback: best frames have the bird at 0.5-0.6 m (feeder distance);
+  the 0.8/1.5/2.5 m corridor all sat beyond the sweet spot -> near-bird
+  frames soft. Corridor stops now 0.4 / 0.55 / 0.7 m (shot a still calibrated
+  seekbar focus). DoF at f/1.8 is ~+/-10-20% at these ranges, hence the tight
+  spacing.
+- Provenance stamp on every saved photo (owner needs to tell builds apart when
+  sending photos in): filename TIT_<ts>_v<build>_<frame>.jpg (build tag
+  survives any transport/EXIF strip) + post-save EXIF ImageDescription
+  "BirdCam v<build> Sh<speed> ISO<n> F<dop>@<m> frame <letter>" via
+  androidx.exifinterface on the saved Uri's rw FileDescriptor. Fire-and-forget
+  thread, best-effort, never fails the capture. Version source:
+  BuildConfig.VERSION_NAME (versionName bumped per test build, buildConfig
+  feature explicit). Samsung HAL writes no exposure EXIF - the stamp also
+  carries shutter/ISO/focus, which fixes that gap for offline analysis.
+- Dep added: androidx.exifinterface:exifinterface:1.3.7 -> clean build done.
+  Verifier updated: TAG_IMAGE_DESCRIPTION removed from v2-absent list (the
+  library legitimately contains it now); stampPhoto/ExifInterface added to
+  present list; shutterIndex regression check kept.
+- DELIVERED 2026-12-14 as test build 7 (commit 795f472, 11.69 MB, DEX
+  verified: stampPhoto/ExifInterface present, v2 machinery + shutterIndex
+  absent). Field checklist: (1) burst a-d steps focus 0.4->0.7 m with one
+  sharp frame at feeder distance, (2) EXIF stamp readable (Pillow/exiftool
+  ImageDescription), (3) filename carries _v7_ tag, (4) shutter/ISO buttons
+  still cycle, (5) rotation restores. Send test photos AS FILES - Telegram/
+  WhatsApp photo compression strips EXIF, filenames always survive.
+
 ## Motion-trigger clutter rejection (workstream 2, parked)
 - Corpus 2026-12-06: 2 frames 9 s apart (pre-fix build), analyzed at
   /opt/data/.tmp/birdcam_sessions/075113 (diff_analysis.py, previews,
