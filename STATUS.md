@@ -86,6 +86,24 @@ EXPERIMENT BASELINE - branch new work off main.
   still cycle, (5) rotation restores. Send test photos AS FILES - Telegram/
   WhatsApp photo compression strips EXIF, filenames always survive.
 
+## ARM reset + settle delay (workstream 5, 2026-12-14)
+- Owner request, collected for the NEXT apk (explicitly too minor for its
+  own build; this commit is code+docs only, not compiled or delivered).
+- ARM button now zeroes shotCount - status "Shots" counts the current arm
+  session.
+- New "ARM settle delay" slider (panel, under ROI; 0-5 s in 0.5 s steps,
+  default 2 s): the motion trigger is gated for armDelayMs after ARM via a
+  monotonic SystemClock.elapsedRealtime timestamp, so finger wobble on the
+  ARM button cannot launch a burst of empty photos. 0 = disabled (old
+  behavior).
+- Status line: SETTLING while the gate is active (analyzer detects the
+  gate-expiry transition and refreshes the line), then ARMED; delay shown as
+  "Dly x.x s".
+- Delay persisted across rotation (armDelayMs); rotation while armed
+  restarts the gate (the phone was just moved). Gate placed AFTER the
+  prevLuma update in the analyzer, so the first post-gate frame diffs
+  against a current baseline - no stale-frame spike at gate expiry.
+
 ## Motion-trigger clutter rejection (workstream 2, parked)
 - Corpus 2026-12-06: 2 frames 9 s apart (pre-fix build), analyzed at
   /opt/data/.tmp/birdcam_sessions/075113 (diff_analysis.py, previews,

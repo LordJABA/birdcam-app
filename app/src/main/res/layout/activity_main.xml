@@ -145,6 +145,21 @@
                     android:min="10"
                     android:progress="100" />
 
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="ARM settle delay s (0 = off; kills touch-wobble false triggers)"
+                    android:textColor="#CCCCCC"
+                    android:textSize="12sp" />
+
+                <SeekBar
+                    android:id="@+id/armDelayBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:max="10"
+                    android:progress="4" />
+
                 <Button
                     android:id="@+id/lensBtn"
                     android:layout_width="match_parent"

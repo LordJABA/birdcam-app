@@ -69,12 +69,17 @@ If you prefer not to use adb: copy the APK to the phone, open it, allow
    cycles 100-3200 within the sensor's reported range and applies to the
    manual shutter speeds; Auto shutter leaves ISO to the device. Shutter and
    ISO buttons are ignored while a focus burst is in flight.
-5. Press ARM. Photos land in `Pictures/BirdCam` via MediaStore (no storage
-   permission needed, minSdk 29). Every photo is self-describing: the
-   filename carries the build tag (`TIT_<ts>_v<build>_<frame>.jpg`) and the
-   EXIF ImageDescription stamp carries build + shutter + ISO + focus + frame
-   letter. When sending photos for analysis, send them AS FILES - Telegram
-   and WhatsApp photo compression strips EXIF, filenames always survive.
+5. Press ARM. The shot counter resets to 0 (status `Shots` counts the current
+   arm session) and the motion trigger stays gated for the ARM settle delay
+   (slider in the panel, 0-5 s in 0.5 s steps, default 2 s; status shows
+   SETTLING while gated) so finger wobble on the ARM button cannot fire a
+   burst of empty photos. Photos land in `Pictures/BirdCam` via MediaStore
+   (no storage permission needed, minSdk 29). Every photo is self-describing:
+   the filename carries the build tag (`TIT_<ts>_v<build>_<frame>.jpg`) and
+   the EXIF ImageDescription stamp carries build + shutter + ISO + focus +
+   frame letter. When sending photos for analysis, send them AS FILES -
+   Telegram and WhatsApp photo compression strips EXIF, filenames always
+   survive.
 
 ## Honest limits
 

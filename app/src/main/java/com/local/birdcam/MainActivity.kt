@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
@@ -54,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var roiYBar: SeekBar
     private lateinit var roiWBar: SeekBar
     private lateinit var roiHBar: SeekBar
+    private lateinit var armDelayBar: SeekBar
 
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
@@ -124,6 +126,14 @@ class MainActivity : AppCompatActivity() {
     private val cooldownMs = 700L // Minimum interval between shots
     private var shotCount = 0
 
+    // ARM settle delay: the motion trigger stays gated for armDelayMs after
+    // ARM so finger wobble on the button cannot launch a burst of empty
+    // photos. 0 disables the gate. elapsedRealtime is monotonic, so the
+    // gate survives device sleeps.
+    private var armDelayMs = 2000L
+    private var armTimestampMs = 0L
+    private var settlingShown = false
+
     private lateinit var motionAnalyzer: MotionAnalyzer
 
     private val requestPermissionLauncher =
@@ -147,6 +157,7 @@ class MainActivity : AppCompatActivity() {
         roiYBar = findViewById(R.id.roiYBar)
         roiWBar = findViewById(R.id.roiWBar)
         roiHBar = findViewById(R.id.roiHBar)
+        armDelayBar = findViewById(R.id.armDelayBar)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
@@ -163,11 +174,16 @@ class MainActivity : AppCompatActivity() {
             roiHeight = s.getFloat("roiHeight", 1f)
             shutterNs = s.getLong("shutterNs", 1_000_000L)
             isoValue = s.getInt("isoValue", 800)
+            armDelayMs = s.getLong("armDelayMs", 2000L)
             lensIndex = s.getInt("lensIndex", 0)
             shotCount = s.getInt("shotCount", 0)
             if (s.getBoolean("armed", false)) {
                 isArmed.set(true)
                 armBtn.text = "DISARM"
+                // Rotation usually means the phone just moved - restart the
+                // settle gate and show SETTLING until it lapses.
+                armTimestampMs = SystemClock.elapsedRealtime()
+                settlingShown = armDelayMs > 0L
             }
             focusSeekBar.progress = s.getInt("focusProgress", 0)
             thresholdSeekBar.progress = s.getInt("thresholdProgress", 22)
@@ -175,6 +191,7 @@ class MainActivity : AppCompatActivity() {
             roiYBar.progress = (roiTop * 100).toInt()
             roiWBar.progress = (roiWidth * 100).toInt()
             roiHBar.progress = (roiHeight * 100).toInt()
+            armDelayBar.progress = (armDelayMs / 500L).toInt()
             updateStatus()
         }
 
@@ -201,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat("roiHeight", roiHeight)
         outState.putLong("shutterNs", shutterNs)
         outState.putInt("isoValue", isoValue)
+        outState.putLong("armDelayMs", armDelayMs)
         outState.putInt("lensIndex", lensIndex)
         outState.putInt("shotCount", shotCount)
         outState.putBoolean("armed", isArmed.get())
@@ -246,6 +264,15 @@ class MainActivity : AppCompatActivity() {
         roiWBar.setOnSeekBarChangeListener(roiListener)
         roiHBar.setOnSeekBarChangeListener(roiListener)
 
+        armDelayBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                armDelayMs = progress * 500L
+                updateStatus()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
         shutterModeBtn.setOnClickListener {
             if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
             if (shutterOptions.isEmpty()) return@setOnClickListener
@@ -270,6 +297,12 @@ class MainActivity : AppCompatActivity() {
             val nextState = !isArmed.get()
             isArmed.set(nextState)
             armBtn.text = if (nextState) "DISARM" else "ARM"
+            if (nextState) {
+                // New arm session: zero the counter and start the settle gate.
+                shotCount = 0
+                armTimestampMs = SystemClock.elapsedRealtime()
+                settlingShown = armDelayMs > 0L
+            }
             updateStatus()
         }
 
@@ -574,6 +607,19 @@ class MainActivity : AppCompatActivity() {
                 if (previous == null || previous.size != currentLuma.size) return
                 if (!isArmed.get() || isCapturing.get()) return
 
+                // ARM settle delay gate: the phone wobbles when the owner taps
+                // ARM; ignore motion until it settles so the trigger cannot
+                // launch a burst of empty photos. The gate sits after the
+                // prevLuma update above, so the first post-gate frame diffs
+                // against a current baseline - no stale-frame spike when the
+                // gate lapses.
+                val settling = SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs
+                if (settling != settlingShown) {
+                    settlingShown = settling
+                    runOnUiThread { updateStatus() }
+                }
+                if (settling) return
+
                 val now = System.currentTimeMillis()
                 if (now - lastShotTimestamp.get() < cooldownMs) return
 
@@ -715,7 +761,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus() {
-        val state = if (isArmed.get()) "ARMED" else "DISARMED"
+        val state = when {
+            !isArmed.get() -> "DISARMED"
+            SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs -> "SETTLING"
+            else -> "ARMED"
+        }
         val approxMeters = if (currentFocusDiopters > 0.05f) {
             String.format(Locale.US, "%.2fm", 1f / currentFocusDiopters)
         } else {
@@ -737,7 +787,8 @@ class MainActivity : AppCompatActivity() {
         )
         statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
             "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
-            "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount"
+            "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount | " +
+            "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
     }
 
     override fun onDestroy() {
