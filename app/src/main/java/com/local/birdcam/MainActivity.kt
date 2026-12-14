@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var focusSeekBar: SeekBar
     private lateinit var thresholdSeekBar: SeekBar
     private lateinit var shutterModeBtn: Button
+    private lateinit var isoBtn: Button
     private lateinit var armBtn: Button
     private lateinit var lensBtn: Button
     private lateinit var roiXBar: SeekBar
@@ -86,14 +87,27 @@ class MainActivity : AppCompatActivity() {
     private var roiWidth = 1f
     private var roiHeight = 1f
 
-    // Shutter options in nanoseconds (fast speeds freeze bird motion; ISO stays manual-floating)
-    private val shutterOptions = listOf(
-        "1/2000s" to 500_000L,
-        "1/1000s" to 1_000_000L,
-        "1/500s" to 2_000_000L,
-        "Auto" to 0L
+    // Exposure regulation: shutter + ISO cycle buttons. The option lists are
+    // built per lens from the sensor's reported ranges (SENSOR_INFO_EXPOSURE_
+    // TIME_RANGE / SENSOR_INFO_SENSITIVITY_RANGE), so a speed the sensor cannot
+    // do never appears - no silent clamping. Selections are stored as VALUES
+    // (ns / ISO int), so a lens switch or rotation remaps to the nearest
+    // supported option instead of a stale index. Exposure is session-level:
+    // every frame of the focus-bracketing burst shares it; only
+    // LENS_FOCUS_DISTANCE varies per frame.
+    private val canonicalShutterNs = listOf(
+        125_000L,   // 1/8000s
+        250_000L,   // 1/4000s
+        500_000L,   // 1/2000s
+        1_000_000L, // 1/1000s
+        2_000_000L  // 1/500s
     )
-    private var shutterIndex = 1
+    private val canonicalIso = listOf(100, 200, 400, 800, 1600, 3200)
+
+    private var shutterOptions = mutableListOf<Pair<String, Long>>() // label to ns; 0 = Auto
+    private var isoOptions = mutableListOf<Int>()
+    private var shutterNs = 1_000_000L // current selection; 0 = Auto
+    private var isoValue = 800
 
     // Lens switching: every back-facing camera the device exposes (main, ultrawide, tele...)
     // Pair = cameraId to human label (focal length + camera id)
@@ -122,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         focusSeekBar = findViewById(R.id.focusSeekBar)
         thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
         shutterModeBtn = findViewById(R.id.shutterModeBtn)
+        isoBtn = findViewById(R.id.isoBtn)
         armBtn = findViewById(R.id.armBtn)
         lensBtn = findViewById(R.id.lensBtn)
         roiXBar = findViewById(R.id.roiXBar)
@@ -142,7 +157,8 @@ class MainActivity : AppCompatActivity() {
             roiTop = s.getFloat("roiTop", 0f)
             roiWidth = s.getFloat("roiWidth", 1f)
             roiHeight = s.getFloat("roiHeight", 1f)
-            shutterIndex = s.getInt("shutterIndex", 1)
+            shutterNs = s.getLong("shutterNs", 1_000_000L)
+            isoValue = s.getInt("isoValue", 800)
             lensIndex = s.getInt("lensIndex", 0)
             shotCount = s.getInt("shotCount", 0)
             if (s.getBoolean("armed", false)) {
@@ -155,7 +171,6 @@ class MainActivity : AppCompatActivity() {
             roiYBar.progress = (roiTop * 100).toInt()
             roiWBar.progress = (roiWidth * 100).toInt()
             roiHBar.progress = (roiHeight * 100).toInt()
-            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
             updateStatus()
         }
 
@@ -180,7 +195,8 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat("roiTop", roiTop)
         outState.putFloat("roiWidth", roiWidth)
         outState.putFloat("roiHeight", roiHeight)
-        outState.putInt("shutterIndex", shutterIndex)
+        outState.putLong("shutterNs", shutterNs)
+        outState.putInt("isoValue", isoValue)
         outState.putInt("lensIndex", lensIndex)
         outState.putInt("shotCount", shotCount)
         outState.putBoolean("armed", isArmed.get())
@@ -227,9 +243,22 @@ class MainActivity : AppCompatActivity() {
         roiHBar.setOnSeekBarChangeListener(roiListener)
 
         shutterModeBtn.setOnClickListener {
-            shutterIndex = (shutterIndex + 1) % shutterOptions.size
-            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
+            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
+            if (shutterOptions.isEmpty()) return@setOnClickListener
+            val idx = shutterOptions.indexOfFirst { it.second == shutterNs }
+            shutterNs = shutterOptions[(idx + 1) % shutterOptions.size].second
             applyManualCamera2Settings()
+            updateExposureButtons()
+            updateStatus()
+        }
+
+        isoBtn.setOnClickListener {
+            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
+            if (isoOptions.isEmpty()) return@setOnClickListener
+            val idx = isoOptions.indexOf(isoValue)
+            isoValue = isoOptions[(idx + 1) % isoOptions.size]
+            applyManualCamera2Settings()
+            updateExposureButtons()
             updateStatus()
         }
 
@@ -362,6 +391,25 @@ class MainActivity : AppCompatActivity() {
             focusSeekBar.progress =
                 ((currentFocusDiopters / maxFocusDiopters) * 1000).toInt().coerceIn(0, 1000)
 
+            // Exposure regulation is only honest if the HAL can actually honor
+            // manual exposure time + sensitivity; warn when it cannot.
+            val capabilities = info.getCameraCharacteristic(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+            )
+            if (capabilities == null ||
+                !capabilities.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+                )
+            ) {
+                Toast.makeText(
+                    this,
+                    "Camera lacks MANUAL_SENSOR capability - shutter/ISO regulation may be ignored",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
+            buildExposureOptions(info)
+
             applyManualCamera2Settings()
             updateStatus()
         }
@@ -387,27 +435,28 @@ class MainActivity : AppCompatActivity() {
                 diopters.coerceIn(0f, maxFocusDiopters)
             )
 
-        val selectedExposureNs = shutterOptions[shutterIndex].second
-        if (selectedExposureNs > 0L) {
+        val isoRange: Range<Int>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+        )
+        val iso = if (isoRange != null) {
+            isoValue.coerceIn(isoRange.lower, isoRange.upper)
+        } else {
+            isoValue
+        }
+
+        if (shutterNs > 0L) {
+            // Manual: AE fully off, user-fixed shutter + user-fixed ISO.
+            // Clamped to the sensor's reported ranges (OEM implementations
+            // sometimes clamp narrower than they advertise).
             val exposureRange: Range<Long>? = info.getCameraCharacteristic(
                 CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
             )
             val exposure = if (exposureRange != null) {
-                selectedExposureNs.coerceIn(exposureRange.lower, exposureRange.upper)
+                shutterNs.coerceIn(exposureRange.lower, exposureRange.upper)
             } else {
-                selectedExposureNs
+                shutterNs
             }
 
-            val isoRange: Range<Int>? = info.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
-            )
-            val iso = if (isoRange != null) {
-                800.coerceIn(isoRange.lower, isoRange.upper) // raise to 1600-3200 if overcast
-            } else {
-                800
-            }
-
-            // Lock fast shutter speed with fixed ISO (AE fully off, no auto brightness compensation)
             builder
                 .setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_MODE,
@@ -422,7 +471,8 @@ class MainActivity : AppCompatActivity() {
                     iso
                 )
         } else {
-            // "Auto": let the device run AE; manual exposure keys are dropped with the rebuild
+            // "Auto": let the device run AE (auto ISO too); manual exposure
+            // keys are dropped with the rebuild
             builder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_MODE,
                 CaptureRequest.CONTROL_AE_MODE_ON
@@ -431,6 +481,52 @@ class MainActivity : AppCompatActivity() {
 
         control.setCaptureRequestOptions(builder.build())
     }
+
+    // Exposure option lists are per lens: built from the sensor's reported
+    // ranges at bind time, selections remapped to the nearest supported value.
+    private fun buildExposureOptions(info: Camera2CameraInfo) {
+        val exposureRange: Range<Long>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
+        )
+        shutterOptions.clear()
+        for (ns in canonicalShutterNs) {
+            if (exposureRange == null || exposureRange.contains(ns)) {
+                shutterOptions.add(shutterLabel(ns) to ns)
+            }
+        }
+        shutterOptions.add("Auto" to 0L)
+        if (shutterNs != 0L && shutterOptions.none { it.second == shutterNs }) {
+            shutterNs = shutterOptions.filter { it.second > 0L }
+                .minByOrNull { abs(it.second - shutterNs) }?.second ?: shutterNs
+        }
+
+        val isoRange: Range<Int>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+        )
+        isoOptions.clear()
+        if (isoRange == null) {
+            isoOptions.add(isoValue)
+        } else {
+            for (iso in canonicalIso) {
+                if (isoRange.contains(iso)) isoOptions.add(iso)
+            }
+            if (isoOptions.isEmpty()) {
+                isoOptions.add(isoValue.coerceIn(isoRange.lower, isoRange.upper))
+            }
+        }
+        if (isoOptions.none { it == isoValue }) {
+            isoValue = isoOptions.minByOrNull { abs(it - isoValue) } ?: isoValue
+        }
+        updateExposureButtons()
+    }
+
+    private fun updateExposureButtons() {
+        shutterModeBtn.text = "Shutter: ${shutterLabel(shutterNs)}"
+        isoBtn.text = "ISO: $isoValue"
+    }
+
+    private fun shutterLabel(ns: Long): String =
+        if (ns <= 0L) "Auto" else "1/${(1_000_000_000.0 / ns).toLong()}s"
 
     private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
         private var prevLuma: ByteArray? = null
@@ -603,7 +699,8 @@ class MainActivity : AppCompatActivity() {
             roiTop * 100f
         )
         statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
-            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | Shots $shotCount"
+            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
+            "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount"
     }
 
     override fun onDestroy() {

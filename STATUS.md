@@ -36,6 +36,27 @@ EXPERIMENT BASELINE - branch new work off main.
 - Known-good revert base: ca8e811 / branch `working-revert-20261203`
   (sideways photos, working shutter).
 
+## Exposure regulation (workstream 3, 2026-12-14)
+- Trigger: owner field report - even 1/2000s frames sometimes too bright.
+  Old headroom was ~1 stop (1/1000 -> 1/2000, ISO hardcoded 800).
+- Shutter cycle: 1/8000 / 1/4000 / 1/2000 / 1/1000 / 1/500 + Auto. Option
+  list built per lens from SENSOR_INFO_EXPOSURE_TIME_RANGE (unsupported
+  speeds never shown; apply-time clamp kept as backstop). Selection stored as
+  ns, remapped to the nearest supported value on lens switch and rotation.
+- New ISO cycle button (scroll panel, under Lens): 100/200/400/800/1600/3200
+  filtered to SENSOR_INFO_SENSITIVITY_RANGE, default 800. Applies to the
+  manual shutter speeds; Auto shutter stays full-AE (original behavior).
+- MANUAL_SENSOR capability check at bind -> toast when the HAL cannot honor
+  manual exposure/ISO. Status line now shows "Sh <speed> ISO<n>".
+- Burst interplay: exposure is session-level, identical on all 4 focus-burst
+  frames (only LENS_FOCUS_DISTANCE varies per frame); shutter/ISO buttons
+  locked while isCapturing so one burst never mixes exposure.
+- Persisted across rotation (shutterNs, isoValue) with the other tuning state.
+- PENDING: firefly2 asleep at write time -> build, deliver test build 6,
+  field checklist: (1) 1/8000 + ISO 100 not clipped in bright sun, (2) ISO
+  cycle visibly changes brightness, (3) burst frames equal brightness,
+  (4) lens switch remaps option lists, (5) rotation restores exposure.
+
 ## Motion-trigger clutter rejection (workstream 2, parked)
 - Corpus 2026-12-06: 2 frames 9 s apart (pre-fix build), analyzed at
   /opt/data/.tmp/birdcam_sessions/075113 (diff_analysis.py, previews,

@@ -152,6 +152,13 @@
                     android:layout_marginTop="10dp"
                     android:layout_marginBottom="6dp"
                     android:text="Lens" />
+
+                <Button
+                    android:id="@+id/isoBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginBottom="6dp"
+                    android:text="ISO: 800" />
             </LinearLayout>
         </ScrollView>
 

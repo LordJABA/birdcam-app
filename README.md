@@ -61,8 +61,14 @@ If you prefer not to use adb: copy the APK to the phone, open it, allow
    smudges and raindrops cannot pull it.
 3. Optional: set ROI sliders to the feeder rectangle so only motion there fires
    the shutter.
-4. Shutter: 1/1000s in daylight. Overcast or dark pane: 1/500s, or raise the
-   hardcoded ISO 800 in `applyManualCamera2Settings()` to 1600-3200.
+4. Shutter: cycle button spans 1/8000s - 1/500s plus Auto. The list is built
+   from the current lens's `SENSOR_INFO_EXPOSURE_TIME_RANGE`, so speeds the
+   sensor cannot do never appear (no silent clamping). Too bright in sun:
+   1/4000s or 1/8000s, and/or drop the ISO button (under Lens) from 800 to
+   100 - together that is 5 stops of headroom over 1/1000s + ISO 800. ISO
+   cycles 100-3200 within the sensor's reported range and applies to the
+   manual shutter speeds; Auto shutter leaves ISO to the device. Shutter and
+   ISO buttons are ignored while a focus burst is in flight.
 5. Press ARM. Photos land in `Pictures/BirdCam` via MediaStore (no storage
    permission needed, minSdk 29).
 
@@ -77,6 +83,12 @@ If you prefer not to use adb: copy the APK to the phone, open it, allow
   compensation. That is the price of freezing a tit's head at 1/1000s.
 - The trigger is luma-diff: a bird that lands and sits still is not re-shot
   (700 ms cooldown, only change fires).
+- Shutter/ISO regulation needs the MANUAL_SENSOR capability; the app warns
+  when the HAL lacks it (LEGACY devices ignore manual exposure entirely,
+  same as manual focus).
+- Exposure is session-level: all 4 frames of the focus-bracketing burst share
+  the same shutter/ISO - only `LENS_FOCUS_DISTANCE` varies per frame, so
+  a/b/c/d always match in brightness and culling is purely by focus.
 - Some OEM Camera2 implementations clamp exposure ranges; the code clamps to
   whatever `SENSOR_INFO_EXPOSURE_TIME_RANGE` reports.
 - Press the phone lens bezel flush against the glass (or use a dark cloth
