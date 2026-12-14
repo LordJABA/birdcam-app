@@ -52,10 +52,12 @@ EXPERIMENT BASELINE - branch new work off main.
   frames (only LENS_FOCUS_DISTANCE varies per frame); shutter/ISO buttons
   locked while isCapturing so one burst never mixes exposure.
 - Persisted across rotation (shutterNs, isoValue) with the other tuning state.
-- PENDING: firefly2 asleep at write time -> build, deliver test build 6,
-  field checklist: (1) 1/8000 + ISO 100 not clipped in bright sun, (2) ISO
-  cycle visibly changes brightness, (3) burst frames equal brightness,
-  (4) lens switch remaps option lists, (5) rotation restores exposure.
+- DELIVERED 2026-12-14 as test build 6 (commit fcb4efa, 11.7 MB, DEX verified:
+  buildExposureOptions/updateExposureButtons/shutterLabel/shutterNs/isoValue
+  present, shutterIndex absent, v2 gravity machinery absent). Field checklist:
+  (1) 1/8000 + ISO 100 not clipped in bright sun, (2) ISO cycle visibly changes
+  brightness, (3) burst frames equal brightness, (4) lens switch remaps option
+  lists, (5) rotation restores exposure.
 
 ## Motion-trigger clutter rejection (workstream 2, parked)
 - Corpus 2026-12-06: 2 frames 9 s apart (pre-fix build), analyzed at
