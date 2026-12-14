@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
@@ -31,6 +32,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -66,15 +68,17 @@ class MainActivity : AppCompatActivity() {
     private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
-    // Focus bracketing burst: on trigger, fire 1 + stops.size shots back to
-    // back at MINIMIZE_LATENCY. Shot "a" uses the CURRENT calibrated focus
+    // Focus bracketing burst: on trigger fire 1 + stops.size shots back to
+    // back to MINIMIZE_LATENCY. Shot "a" uses the CURRENT calibrated focus
     // (seekbar) so the perched/arrival case is unchanged; shots b..d use the
-    // fixed corridor stops below, covering the approach path from the far
-    // tree (~3 m) down toward the perch (~0.3 m). At f/1.8 depth of field is
-    // only about +/-20% at these ranges, so the corridor needs stops. All
-    // frames are kept (TIT_<ts>_a/b/c/d) - cull by hand or with the offline
-    // scorer; no in-app auto-delete. Retune stops from field bursts.
-    private val focusBurstStopsMeters = listOf(0.8f, 1.5f, 2.5f)
+    // fixed corridor stops below. Field finding 2026-12-14: sharpest frames
+    // have the bird at 0.5-0.6 m (feeder distance) - the old 0.8/1.5/2.5 m
+    // stops all sat beyond that sweet spot, so near-bird frames came out soft.
+    // Stops now bracket 0.4-0.7 m around the zone; at f/1.8 depth of field is
+    // only about +/-10-20% at these ranges, so close spacing is the point.
+    // All frames are kept (TIT_<ts>_v<build>_a/b/c/d) - cull by hand or with
+    // the offline scorer; no in-app auto-delete.
+    private val focusBurstStopsMeters = listOf(0.4f, 0.55f, 0.7f)
     private var burstIndex = -1 // -1 = not in burst
     private var burstName = ""
 
@@ -630,7 +634,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "TIT_${burstName}$suffix")
+            put(MediaStore.MediaColumns.DISPLAY_NAME,
+                "TIT_${burstName}_v${BuildConfig.VERSION_NAME}_$suffix")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
         }
@@ -652,6 +657,7 @@ class MainActivity : AppCompatActivity() {
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     shotCount++
+                    stampPhoto(output.savedUri, exposureStamp(stopMeters, suffix))
                     if (burstIndex < focusBurstStopsMeters.size) {
                         burstIndex++
                         captureBurstFrame(capture)
@@ -666,6 +672,37 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+    }
+
+    // Provenance stamp: build + exposure + focus + frame letter, written to
+    // EXIF ImageDescription after save (filename also carries the build tag).
+    // Best-effort and fire-and-forget on its own thread - never fails the
+    // capture and never delays the burst.
+    private fun exposureStamp(stopMeters: Float?, frame: String): String {
+        val focus = if (stopMeters != null) {
+            String.format(Locale.US, "F%.2fD@%.2fm", 1f / stopMeters, stopMeters)
+        } else {
+            String.format(Locale.US, "F%.2fD(seekbar)", currentFocusDiopters)
+        }
+        return "BirdCam v" + BuildConfig.VERSION_NAME +
+            " Sh" + shutterLabel(shutterNs) +
+            " ISO" + isoValue + " " + focus + " frame " + frame
+    }
+
+    private fun stampPhoto(uri: Uri?, text: String) {
+        if (uri == null) return
+        Thread {
+            try {
+                contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                    ExifInterface(pfd.fileDescriptor).also { exif ->
+                        exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, text)
+                        exif.saveAttributes()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "EXIF stamp failed", e)
+            }
+        }.start()
     }
 
     private fun finishBurst() {

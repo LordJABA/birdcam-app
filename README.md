@@ -70,7 +70,11 @@ If you prefer not to use adb: copy the APK to the phone, open it, allow
    manual shutter speeds; Auto shutter leaves ISO to the device. Shutter and
    ISO buttons are ignored while a focus burst is in flight.
 5. Press ARM. Photos land in `Pictures/BirdCam` via MediaStore (no storage
-   permission needed, minSdk 29).
+   permission needed, minSdk 29). Every photo is self-describing: the
+   filename carries the build tag (`TIT_<ts>_v<build>_<frame>.jpg`) and the
+   EXIF ImageDescription stamp carries build + shutter + ISO + focus + frame
+   letter. When sending photos for analysis, send them AS FILES - Telegram
+   and WhatsApp photo compression strips EXIF, filenames always survive.
 
 ## Honest limits
 
