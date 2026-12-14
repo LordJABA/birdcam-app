@@ -8,3 +8,5 @@ app/build/
 captures/
 .externalNativeBuild/
 .cxx/
+# Owner field photos (flight shots for focus-stop tuning) - large binaries, never commit
+flight_photos/
