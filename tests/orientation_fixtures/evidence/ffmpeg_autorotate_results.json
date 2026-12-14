@@ -1,0 +1,74 @@
+{
+  "orient_1.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.704,
+    "max_abs_diff": 85,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_2.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.704,
+    "max_abs_diff": 85,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_3.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.704,
+    "max_abs_diff": 85,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_4.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.704,
+    "max_abs_diff": 85,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_5.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.705,
+    "max_abs_diff": 81,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_6.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.705,
+    "max_abs_diff": 81,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_7.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.706,
+    "max_abs_diff": 81,
+    "verdict": "PASS_UPRIGHT"
+  },
+  "orient_8.jpg": {
+    "ffmpeg_size": [
+      640,
+      480
+    ],
+    "mean_abs_diff": 0.706,
+    "max_abs_diff": 81,
+    "verdict": "PASS_UPRIGHT"
+  }
+}
