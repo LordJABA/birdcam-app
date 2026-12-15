@@ -310,7 +310,7 @@ class MainActivity : AppCompatActivity() {
                     R.id.roiHBar -> roiHeight = progress / 100f
                     else -> Unit
                 }
-                motionAnalyzer.reset() // drop one frame so ROI edges don't cause a spike
+                resetMotionAnalyzer() // drop one frame so ROI edges don't cause a spike
                 updateRoiOverlay()
                 updateStatus()
             }
@@ -359,11 +359,11 @@ class MainActivity : AppCompatActivity() {
             if (nextState) {
                 // New arm session: zero the counter, clear stale ZSL frames, and start settle gate.
                 shotCount = 0
-                motionAnalyzer.reset()
+                resetMotionAnalyzer()
                 armTimestampMs = SystemClock.elapsedRealtime()
                 settlingShown = armDelayMs > 0L
             } else {
-                motionAnalyzer.reset()
+                resetMotionAnalyzer()
             }
             updateStatus()
         }
@@ -536,7 +536,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lensBtn.text = "Lens: ${chosen.second}"
-        motionAnalyzer.reset() // sensor resolution may change with the lens; drop one frame
+        resetMotionAnalyzer() // sensor resolution may change with the lens; drop one frame
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
@@ -659,7 +659,7 @@ class MainActivity : AppCompatActivity() {
         ) ?: return null
         if (ranges.isEmpty()) return null
 
-        ranges.firstOrNull { it.lower >= 60 && it.upper >= 60 }?.let { return it }
+        ranges.firstOrNull { it.lower == 60 && it.upper == 60 }?.let { return it }
         ranges.firstOrNull { it.lower == 30 && it.upper == 30 }?.let { return it }
         ranges.firstOrNull { it.upper >= 30 }?.let { return it }
         return ranges.maxByOrNull { it.upper }
@@ -689,6 +689,7 @@ class MainActivity : AppCompatActivity() {
             }
             postFramesRemaining = 0
             activeBurstFrames.clear()
+            isCapturing.set(false)
         }
 
         override fun analyze(image: ImageProxy) {
@@ -855,6 +856,11 @@ class MainActivity : AppCompatActivity() {
             270 -> floatArrayOf(1f - b, l, 1f - t, r)
             else -> floatArrayOf(l, t, r, b)
         }
+    }
+
+    private fun resetMotionAnalyzer() {
+        if (cameraExecutor.isShutdown) return
+        cameraExecutor.execute { motionAnalyzer.reset() }
     }
 
     private fun updateRoiOverlay() {
