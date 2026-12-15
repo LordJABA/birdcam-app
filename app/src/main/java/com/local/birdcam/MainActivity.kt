@@ -5,8 +5,11 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Range
 import android.view.Surface
 import android.view.View
@@ -30,6 +33,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -44,12 +48,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var focusSeekBar: SeekBar
     private lateinit var thresholdSeekBar: SeekBar
     private lateinit var shutterModeBtn: Button
+    private lateinit var isoBtn: Button
     private lateinit var armBtn: Button
     private lateinit var lensBtn: Button
     private lateinit var roiXBar: SeekBar
     private lateinit var roiYBar: SeekBar
     private lateinit var roiWBar: SeekBar
     private lateinit var roiHBar: SeekBar
+    private lateinit var armDelayBar: SeekBar
 
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
@@ -64,6 +70,20 @@ class MainActivity : AppCompatActivity() {
     private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
+    // Focus bracketing burst: on trigger fire 1 + stops.size shots back to
+    // back to MINIMIZE_LATENCY. Shot "a" uses the CURRENT calibrated focus
+    // (seekbar) so the perched/arrival case is unchanged; shots b..d use the
+    // fixed corridor stops below. Field finding 2026-12-14: sharpest frames
+    // have the bird at 0.5-0.6 m (feeder distance) - the old 0.8/1.5/2.5 m
+    // stops all sat beyond that sweet spot, so near-bird frames came out soft.
+    // Stops now bracket 0.4-0.7 m around the zone; at f/1.8 depth of field is
+    // only about +/-10-20% at these ranges, so close spacing is the point.
+    // All frames are kept (TIT_<ts>_v<build>_a/b/c/d) - cull by hand or with
+    // the offline scorer; no in-app auto-delete.
+    private val focusBurstStopsMeters = listOf(0.4f, 0.55f, 0.7f)
+    private var burstIndex = -1 // -1 = not in burst
+    private var burstName = ""
+
     private var motionThreshold = 22 // luma delta 0-255
     private var minChangedPixelsRatio = 0.008 // 0.8% of ROI samples must move
 
@@ -73,14 +93,27 @@ class MainActivity : AppCompatActivity() {
     private var roiWidth = 1f
     private var roiHeight = 1f
 
-    // Shutter options in nanoseconds (fast speeds freeze bird motion; ISO stays manual-floating)
-    private val shutterOptions = listOf(
-        "1/2000s" to 500_000L,
-        "1/1000s" to 1_000_000L,
-        "1/500s" to 2_000_000L,
-        "Auto" to 0L
+    // Exposure regulation: shutter + ISO cycle buttons. The option lists are
+    // built per lens from the sensor's reported ranges (SENSOR_INFO_EXPOSURE_
+    // TIME_RANGE / SENSOR_INFO_SENSITIVITY_RANGE), so a speed the sensor cannot
+    // do never appears - no silent clamping. Selections are stored as VALUES
+    // (ns / ISO int), so a lens switch or rotation remaps to the nearest
+    // supported option instead of a stale index. Exposure is session-level:
+    // every frame of the focus-bracketing burst shares it; only
+    // LENS_FOCUS_DISTANCE varies per frame.
+    private val canonicalShutterNs = listOf(
+        125_000L,   // 1/8000s
+        250_000L,   // 1/4000s
+        500_000L,   // 1/2000s
+        1_000_000L, // 1/1000s
+        2_000_000L  // 1/500s
     )
-    private var shutterIndex = 1
+    private val canonicalIso = listOf(100, 200, 400, 800, 1600, 3200)
+
+    private var shutterOptions = mutableListOf<Pair<String, Long>>() // label to ns; 0 = Auto
+    private var isoOptions = mutableListOf<Int>()
+    private var shutterNs = 1_000_000L // current selection; 0 = Auto
+    private var isoValue = 800
 
     // Lens switching: every back-facing camera the device exposes (main, ultrawide, tele...)
     // Pair = cameraId to human label (focal length + camera id)
@@ -92,6 +125,14 @@ class MainActivity : AppCompatActivity() {
     private val lastShotTimestamp = AtomicLong(0L)
     private val cooldownMs = 700L // Minimum interval between shots
     private var shotCount = 0
+
+    // ARM settle delay: the motion trigger stays gated for armDelayMs after
+    // ARM so finger wobble on the button cannot launch a burst of empty
+    // photos. 0 disables the gate. elapsedRealtime is monotonic, so the
+    // gate survives device sleeps.
+    private var armDelayMs = 2000L
+    private var armTimestampMs = 0L
+    private var settlingShown = false
 
     private lateinit var motionAnalyzer: MotionAnalyzer
 
@@ -109,12 +150,14 @@ class MainActivity : AppCompatActivity() {
         focusSeekBar = findViewById(R.id.focusSeekBar)
         thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
         shutterModeBtn = findViewById(R.id.shutterModeBtn)
+        isoBtn = findViewById(R.id.isoBtn)
         armBtn = findViewById(R.id.armBtn)
         lensBtn = findViewById(R.id.lensBtn)
         roiXBar = findViewById(R.id.roiXBar)
         roiYBar = findViewById(R.id.roiYBar)
         roiWBar = findViewById(R.id.roiWBar)
         roiHBar = findViewById(R.id.roiHBar)
+        armDelayBar = findViewById(R.id.armDelayBar)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
@@ -129,12 +172,18 @@ class MainActivity : AppCompatActivity() {
             roiTop = s.getFloat("roiTop", 0f)
             roiWidth = s.getFloat("roiWidth", 1f)
             roiHeight = s.getFloat("roiHeight", 1f)
-            shutterIndex = s.getInt("shutterIndex", 1)
+            shutterNs = s.getLong("shutterNs", 1_000_000L)
+            isoValue = s.getInt("isoValue", 800)
+            armDelayMs = s.getLong("armDelayMs", 2000L)
             lensIndex = s.getInt("lensIndex", 0)
             shotCount = s.getInt("shotCount", 0)
             if (s.getBoolean("armed", false)) {
                 isArmed.set(true)
                 armBtn.text = "DISARM"
+                // Rotation usually means the phone just moved - restart the
+                // settle gate and show SETTLING until it lapses.
+                armTimestampMs = SystemClock.elapsedRealtime()
+                settlingShown = armDelayMs > 0L
             }
             focusSeekBar.progress = s.getInt("focusProgress", 0)
             thresholdSeekBar.progress = s.getInt("thresholdProgress", 22)
@@ -142,7 +191,7 @@ class MainActivity : AppCompatActivity() {
             roiYBar.progress = (roiTop * 100).toInt()
             roiWBar.progress = (roiWidth * 100).toInt()
             roiHBar.progress = (roiHeight * 100).toInt()
-            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
+            armDelayBar.progress = (armDelayMs / 500L).toInt()
             updateStatus()
         }
 
@@ -167,7 +216,9 @@ class MainActivity : AppCompatActivity() {
         outState.putFloat("roiTop", roiTop)
         outState.putFloat("roiWidth", roiWidth)
         outState.putFloat("roiHeight", roiHeight)
-        outState.putInt("shutterIndex", shutterIndex)
+        outState.putLong("shutterNs", shutterNs)
+        outState.putInt("isoValue", isoValue)
+        outState.putLong("armDelayMs", armDelayMs)
         outState.putInt("lensIndex", lensIndex)
         outState.putInt("shotCount", shotCount)
         outState.putBoolean("armed", isArmed.get())
@@ -213,10 +264,32 @@ class MainActivity : AppCompatActivity() {
         roiWBar.setOnSeekBarChangeListener(roiListener)
         roiHBar.setOnSeekBarChangeListener(roiListener)
 
+        armDelayBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                armDelayMs = progress * 500L
+                updateStatus()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
         shutterModeBtn.setOnClickListener {
-            shutterIndex = (shutterIndex + 1) % shutterOptions.size
-            shutterModeBtn.text = "Shutter: ${shutterOptions[shutterIndex].first}"
+            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
+            if (shutterOptions.isEmpty()) return@setOnClickListener
+            val idx = shutterOptions.indexOfFirst { it.second == shutterNs }
+            shutterNs = shutterOptions[(idx + 1) % shutterOptions.size].second
             applyManualCamera2Settings()
+            updateExposureButtons()
+            updateStatus()
+        }
+
+        isoBtn.setOnClickListener {
+            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
+            if (isoOptions.isEmpty()) return@setOnClickListener
+            val idx = isoOptions.indexOf(isoValue)
+            isoValue = isoOptions[(idx + 1) % isoOptions.size]
+            applyManualCamera2Settings()
+            updateExposureButtons()
             updateStatus()
         }
 
@@ -224,6 +297,12 @@ class MainActivity : AppCompatActivity() {
             val nextState = !isArmed.get()
             isArmed.set(nextState)
             armBtn.text = if (nextState) "DISARM" else "ARM"
+            if (nextState) {
+                // New arm session: zero the counter and start the settle gate.
+                shotCount = 0
+                armTimestampMs = SystemClock.elapsedRealtime()
+                settlingShown = armDelayMs > 0L
+            }
             updateStatus()
         }
 
@@ -349,6 +428,25 @@ class MainActivity : AppCompatActivity() {
             focusSeekBar.progress =
                 ((currentFocusDiopters / maxFocusDiopters) * 1000).toInt().coerceIn(0, 1000)
 
+            // Exposure regulation is only honest if the HAL can actually honor
+            // manual exposure time + sensitivity; warn when it cannot.
+            val capabilities = info.getCameraCharacteristic(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+            )
+            if (capabilities == null ||
+                !capabilities.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+                )
+            ) {
+                Toast.makeText(
+                    this,
+                    "Camera lacks MANUAL_SENSOR capability - shutter/ISO regulation may be ignored",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
+            buildExposureOptions(info)
+
             applyManualCamera2Settings()
             updateStatus()
         }
@@ -358,7 +456,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun applyManualCamera2Settings() {
+    private fun applyManualCamera2Settings(diopters: Float = currentFocusDiopters) {
         val cam = camera ?: return
         val control = Camera2CameraControl.from(cam.cameraControl)
         val info = Camera2CameraInfo.from(cam.cameraInfo)
@@ -371,30 +469,31 @@ class MainActivity : AppCompatActivity() {
             )
             .setCaptureRequestOption(
                 CaptureRequest.LENS_FOCUS_DISTANCE,
-                currentFocusDiopters.coerceIn(0f, maxFocusDiopters)
+                diopters.coerceIn(0f, maxFocusDiopters)
             )
 
-        val selectedExposureNs = shutterOptions[shutterIndex].second
-        if (selectedExposureNs > 0L) {
+        val isoRange: Range<Int>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+        )
+        val iso = if (isoRange != null) {
+            isoValue.coerceIn(isoRange.lower, isoRange.upper)
+        } else {
+            isoValue
+        }
+
+        if (shutterNs > 0L) {
+            // Manual: AE fully off, user-fixed shutter + user-fixed ISO.
+            // Clamped to the sensor's reported ranges (OEM implementations
+            // sometimes clamp narrower than they advertise).
             val exposureRange: Range<Long>? = info.getCameraCharacteristic(
                 CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
             )
             val exposure = if (exposureRange != null) {
-                selectedExposureNs.coerceIn(exposureRange.lower, exposureRange.upper)
+                shutterNs.coerceIn(exposureRange.lower, exposureRange.upper)
             } else {
-                selectedExposureNs
+                shutterNs
             }
 
-            val isoRange: Range<Int>? = info.getCameraCharacteristic(
-                CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
-            )
-            val iso = if (isoRange != null) {
-                800.coerceIn(isoRange.lower, isoRange.upper) // raise to 1600-3200 if overcast
-            } else {
-                800
-            }
-
-            // Lock fast shutter speed with fixed ISO (AE fully off, no auto brightness compensation)
             builder
                 .setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_MODE,
@@ -409,7 +508,8 @@ class MainActivity : AppCompatActivity() {
                     iso
                 )
         } else {
-            // "Auto": let the device run AE; manual exposure keys are dropped with the rebuild
+            // "Auto": let the device run AE (auto ISO too); manual exposure
+            // keys are dropped with the rebuild
             builder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_MODE,
                 CaptureRequest.CONTROL_AE_MODE_ON
@@ -418,6 +518,52 @@ class MainActivity : AppCompatActivity() {
 
         control.setCaptureRequestOptions(builder.build())
     }
+
+    // Exposure option lists are per lens: built from the sensor's reported
+    // ranges at bind time, selections remapped to the nearest supported value.
+    private fun buildExposureOptions(info: Camera2CameraInfo) {
+        val exposureRange: Range<Long>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
+        )
+        shutterOptions.clear()
+        for (ns in canonicalShutterNs) {
+            if (exposureRange == null || exposureRange.contains(ns)) {
+                shutterOptions.add(shutterLabel(ns) to ns)
+            }
+        }
+        shutterOptions.add("Auto" to 0L)
+        if (shutterNs != 0L && shutterOptions.none { it.second == shutterNs }) {
+            shutterNs = shutterOptions.filter { it.second > 0L }
+                .minByOrNull { abs(it.second - shutterNs) }?.second ?: shutterNs
+        }
+
+        val isoRange: Range<Int>? = info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+        )
+        isoOptions.clear()
+        if (isoRange == null) {
+            isoOptions.add(isoValue)
+        } else {
+            for (iso in canonicalIso) {
+                if (isoRange.contains(iso)) isoOptions.add(iso)
+            }
+            if (isoOptions.isEmpty()) {
+                isoOptions.add(isoValue.coerceIn(isoRange.lower, isoRange.upper))
+            }
+        }
+        if (isoOptions.none { it == isoValue }) {
+            isoValue = isoOptions.minByOrNull { abs(it - isoValue) } ?: isoValue
+        }
+        updateExposureButtons()
+    }
+
+    private fun updateExposureButtons() {
+        shutterModeBtn.text = "Shutter: ${shutterLabel(shutterNs)}"
+        isoBtn.text = "ISO: $isoValue"
+    }
+
+    private fun shutterLabel(ns: Long): String =
+        if (ns <= 0L) "Auto" else "1/${(1_000_000_000.0 / ns).toLong()}s"
 
     private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
         private var prevLuma: ByteArray? = null
@@ -461,6 +607,19 @@ class MainActivity : AppCompatActivity() {
                 if (previous == null || previous.size != currentLuma.size) return
                 if (!isArmed.get() || isCapturing.get()) return
 
+                // ARM settle delay gate: the phone wobbles when the owner taps
+                // ARM; ignore motion until it settles so the trigger cannot
+                // launch a burst of empty photos. The gate sits after the
+                // prevLuma update above, so the first post-gate frame diffs
+                // against a current baseline - no stale-frame spike when the
+                // gate lapses.
+                val settling = SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs
+                if (settling != settlingShown) {
+                    settlingShown = settling
+                    runOnUiThread { updateStatus() }
+                }
+                if (settling) return
+
                 val now = System.currentTimeMillis()
                 if (now - lastShotTimestamp.get() < cooldownMs) return
 
@@ -499,11 +658,30 @@ class MainActivity : AppCompatActivity() {
         val capture = imageCapture ?: return
         if (!isCapturing.compareAndSet(false, true)) return
 
-        val name = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+        // Focus bracketing burst: shot "a" at the current calibrated focus,
+        // then one shot per corridor stop. Focus is restored and the capture
+        // guard released when the burst completes or fails.
+        burstName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
             .format(System.currentTimeMillis())
+        burstIndex = 0
+        captureBurstFrame(capture)
+    }
+
+    private fun captureBurstFrame(capture: ImageCapture) {
+        if (burstIndex < 0) return // burst aborted
+        val suffix = ('a'.code + burstIndex).toChar().toString()
+
+        // Shot a keeps the calibrated focus; shots b..d switch to corridor
+        // stops. LENS_FOCUS_DISTANCE is a per-frame request field, so no
+        // session reconfiguration is needed between burst frames.
+        val stopMeters = focusBurstStopsMeters.getOrNull(burstIndex - 1)
+        if (stopMeters != null) {
+            applyManualCamera2Settings(1f / stopMeters)
+        }
 
         val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "TIT_$name")
+            put(MediaStore.MediaColumns.DISPLAY_NAME,
+                "TIT_${burstName}_v${BuildConfig.VERSION_NAME}_$suffix")
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
         }
@@ -514,37 +692,80 @@ class MainActivity : AppCompatActivity() {
             contentValues
         ).build()
 
-        // Capture-time orientation: target the CURRENT display rotation so the
-        // EXIF tag matches the phone's physical orientation at the shutter
-        // (activity is sensor-driven; no hardcoded mount constants).
+        // Capture-time orientation (baseline behavior, unchanged).
         capture.setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
+
+        Log.d(TAG, "Burst frame $suffix focus=${if (stopMeters != null) "1/${stopMeters}m" else "seekbar"}")
 
         capture.takePicture(
             outputOptions,
             cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    isCapturing.set(false)
                     shotCount++
-                    runOnUiThread { updateStatus() }
+                    stampPhoto(output.savedUri, exposureStamp(stopMeters, suffix))
+                    if (burstIndex < focusBurstStopsMeters.size) {
+                        burstIndex++
+                        captureBurstFrame(capture)
+                    } else {
+                        finishBurst()
+                    }
                 }
 
                 override fun onError(exc: ImageCaptureException) {
-                    isCapturing.set(false)
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Capture error: ${exc.message}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    Log.w(TAG, "Burst frame $suffix failed: ${exc.message}")
+                    finishBurst()
                 }
             }
         )
     }
 
+    // Provenance stamp: build + exposure + focus + frame letter, written to
+    // EXIF ImageDescription after save (filename also carries the build tag).
+    // Best-effort and fire-and-forget on its own thread - never fails the
+    // capture and never delays the burst.
+    private fun exposureStamp(stopMeters: Float?, frame: String): String {
+        val focus = if (stopMeters != null) {
+            String.format(Locale.US, "F%.2fD@%.2fm", 1f / stopMeters, stopMeters)
+        } else {
+            String.format(Locale.US, "F%.2fD(seekbar)", currentFocusDiopters)
+        }
+        return "BirdCam v" + BuildConfig.VERSION_NAME +
+            " Sh" + shutterLabel(shutterNs) +
+            " ISO" + isoValue + " " + focus + " frame " + frame
+    }
+
+    private fun stampPhoto(uri: Uri?, text: String) {
+        if (uri == null) return
+        Thread {
+            try {
+                contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                    ExifInterface(pfd.fileDescriptor).also { exif ->
+                        exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, text)
+                        exif.saveAttributes()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "EXIF stamp failed", e)
+            }
+        }.start()
+    }
+
+    private fun finishBurst() {
+        // Restore the calibrated focus so the next trigger starts from the
+        // seekbar value again.
+        applyManualCamera2Settings()
+        isCapturing.set(false)
+        burstIndex = -1
+        runOnUiThread { updateStatus() }
+    }
+
     private fun updateStatus() {
-        val state = if (isArmed.get()) "ARMED" else "DISARMED"
+        val state = when {
+            !isArmed.get() -> "DISARMED"
+            SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs -> "SETTLING"
+            else -> "ARMED"
+        }
         val approxMeters = if (currentFocusDiopters > 0.05f) {
             String.format(Locale.US, "%.2fm", 1f / currentFocusDiopters)
         } else {
@@ -565,11 +786,17 @@ class MainActivity : AppCompatActivity() {
             roiTop * 100f
         )
         statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
-            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | Shots $shotCount"
+            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
+            "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount | " +
+            "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
     }
 
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
+    }
+
+    companion object {
+        private const val TAG = "BirdCam"
     }
 }

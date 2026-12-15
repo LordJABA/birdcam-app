@@ -1,0 +1,13 @@
+{
+  "exiftool_tag_readback": {
+    "orient_1.jpg": "1",
+    "orient_2.jpg": "2",
+    "orient_3.jpg": "3",
+    "orient_4.jpg": "4",
+    "orient_5.jpg": "5",
+    "orient_6.jpg": "6",
+    "orient_7.jpg": "7",
+    "orient_8.jpg": "8"
+  },
+  "auto_orient_anomaly": "no-op even on clean control (exiftool 13.65 standalone perl build)"
+}

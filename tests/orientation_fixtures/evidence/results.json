@@ -1,0 +1,162 @@
+{
+  "orient_1.jpg": {
+    "orientation_tag_raw_parse": 1,
+    "stored_size": [
+      640,
+      480
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Horizontal (normal)",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 18,
+    "pct_pixels_over_8": 0.1169,
+    "pct_pixels_exact": 85.23
+  },
+  "orient_2.jpg": {
+    "orientation_tag_raw_parse": 2,
+    "stored_size": [
+      640,
+      480
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Mirror horizontal",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 18,
+    "pct_pixels_over_8": 0.1162,
+    "pct_pixels_exact": 85.24
+  },
+  "orient_3.jpg": {
+    "orientation_tag_raw_parse": 3,
+    "stored_size": [
+      640,
+      480
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Rotate 180",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 18,
+    "pct_pixels_over_8": 0.1162,
+    "pct_pixels_exact": 85.24
+  },
+  "orient_4.jpg": {
+    "orientation_tag_raw_parse": 4,
+    "stored_size": [
+      640,
+      480
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Mirror vertical",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 18,
+    "pct_pixels_over_8": 0.1169,
+    "pct_pixels_exact": 85.23
+  },
+  "orient_5.jpg": {
+    "orientation_tag_raw_parse": 5,
+    "stored_size": [
+      480,
+      640
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Mirror horizontal and rotate 270 CW",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 21,
+    "pct_pixels_over_8": 0.1156,
+    "pct_pixels_exact": 85.21
+  },
+  "orient_6.jpg": {
+    "orientation_tag_raw_parse": 6,
+    "stored_size": [
+      480,
+      640
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Rotate 90 CW",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 21,
+    "pct_pixels_over_8": 0.1156,
+    "pct_pixels_exact": 85.21
+  },
+  "orient_7.jpg": {
+    "orientation_tag_raw_parse": 7,
+    "stored_size": [
+      480,
+      640
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Mirror horizontal and rotate 90 CW",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 20,
+    "pct_pixels_over_8": 0.1149,
+    "pct_pixels_exact": 85.21
+  },
+  "orient_8.jpg": {
+    "orientation_tag_raw_parse": 8,
+    "stored_size": [
+      480,
+      640
+    ],
+    "expected_display_size": [
+      640,
+      480
+    ],
+    "rendered_size": [
+      640,
+      480
+    ],
+    "spec_name": "Rotate 270 CW",
+    "mean_abs_diff": 0.163,
+    "max_abs_diff": 20,
+    "pct_pixels_over_8": 0.1149,
+    "pct_pixels_exact": 85.21
+  }
+}
