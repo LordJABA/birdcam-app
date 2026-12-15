@@ -3,6 +3,7 @@ package com.local.birdcam
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
@@ -14,7 +15,9 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
+import android.util.Rational
 import android.util.Size
+import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -33,6 +36,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -51,6 +56,7 @@ import kotlin.math.abs
 class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var controlPanel: View
+    private lateinit var roiOverlay: RoiOverlayView
     private lateinit var statusText: TextView
     private lateinit var focusSeekBar: SeekBar
     private lateinit var thresholdSeekBar: SeekBar
@@ -168,6 +174,7 @@ class MainActivity : AppCompatActivity() {
 
         previewView = findViewById(R.id.previewView)
         controlPanel = findViewById(R.id.controlPanel)
+        roiOverlay = findViewById(R.id.roiOverlay)
         statusText = findViewById(R.id.statusText)
         focusSeekBar = findViewById(R.id.focusSeekBar)
         thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
@@ -180,6 +187,10 @@ class MainActivity : AppCompatActivity() {
         roiWBar = findViewById(R.id.roiWBar)
         roiHBar = findViewById(R.id.roiHBar)
         armDelayBar = findViewById(R.id.armDelayBar)
+
+        // FIT_CENTER: the whole camera image is visible (letterboxed), so the ROI
+        // overlay maps 1:1 onto what the analyzer sees. FILL_CENTER would crop.
+        previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         ioExecutor = Executors.newSingleThreadExecutor()
@@ -222,6 +233,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupControls()
+        updateRoiOverlay()
 
         previewView.setOnClickListener {
             if (isArmed.get()) {
@@ -296,6 +308,7 @@ class MainActivity : AppCompatActivity() {
                     else -> Unit
                 }
                 motionAnalyzer.reset() // drop one frame so ROI edges don't cause a spike
+                updateRoiOverlay()
                 updateStatus()
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -436,7 +449,23 @@ class MainActivity : AppCompatActivity() {
 
         try {
             provider.unbindAll()
-            camera = provider.bindToLifecycle(this, selector, preview, capture, imageAnalyzer)
+            // One shared ViewPort (16:9 upright, 9:16 in portrait) so Preview and
+            // ImageAnalysis cover the identical field of view. Without it Preview
+            // defaults to 4:3 and the ROI overlay would not match the analyzer.
+            val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            val aspect = if (portrait) Rational(9, 16) else Rational(16, 9)
+            val displayRotation = previewView.display?.rotation ?: Surface.ROTATION_0
+            val viewPort = ViewPort.Builder(aspect, displayRotation)
+                .setScaleType(ViewPort.FILL_CENTER)
+                .build()
+            val useCaseGroup = UseCaseGroup.Builder()
+                .setViewPort(viewPort)
+                .addUseCase(preview)
+                .addUseCase(capture)
+                .addUseCase(imageAnalyzer)
+                .build()
+            roiOverlay.setContentAspect(if (portrait) 9f / 16f else 16f / 9f)
+            camera = provider.bindToLifecycle(this, selector, useCaseGroup)
         } catch (e: Exception) {
             Toast.makeText(
                 this,
@@ -771,11 +800,13 @@ class MainActivity : AppCompatActivity() {
 
                 if (now - lastShotTimestamp.get() < cooldownMs) return
 
-                // ROI in sampled-pixel coordinates, clamped to the sampled grid
-                val rLeft = (roiLeft * sampledW).toInt().coerceIn(0, sampledW)
-                val rTop = (roiTop * sampledH).toInt().coerceIn(0, sampledH)
-                val rRight = ((roiLeft + roiWidth) * sampledW).toInt().coerceIn(rLeft, sampledW)
-                val rBottom = ((roiTop + roiHeight) * sampledH).toInt().coerceIn(rTop, sampledH)
+                // ROI is defined in upright display space; the buffer is in raw
+                // sensor orientation, so map it through rotationDegrees first.
+                val bufRoi = roiInBufferSpace(rotationDegrees)
+                val rLeft = (bufRoi[0] * sampledW).toInt().coerceIn(0, sampledW)
+                val rTop = (bufRoi[1] * sampledH).toInt().coerceIn(0, sampledH)
+                val rRight = (bufRoi[2] * sampledW).toInt().coerceIn(rLeft, sampledW)
+                val rBottom = (bufRoi[3] * sampledH).toInt().coerceIn(rTop, sampledH)
                 val roiSamples = (rRight - rLeft) * (rBottom - rTop)
                 if (roiSamples <= 0) return
 
@@ -800,6 +831,29 @@ class MainActivity : AppCompatActivity() {
                 image.close()
             }
         }
+    }
+
+    // Upright (display-space) ROI -> raw ImageProxy buffer space, as fractions
+    // [left, top, right, bottom]. rotationDegrees is the clockwise rotation that
+    // makes the buffer upright, so a buffer point (x, y) appears upright at:
+    //   0:   (x, y)       90:  (1 - y, x)
+    //   180: (1 - x, 1 - y)   270: (y, 1 - x)
+    // The cases below are the inverse of that, applied to the ROI's two corners.
+    private fun roiInBufferSpace(rotationDegrees: Int): FloatArray {
+        val l = roiLeft.coerceIn(0f, 1f)
+        val t = roiTop.coerceIn(0f, 1f)
+        val r = (roiLeft + roiWidth).coerceIn(l, 1f)
+        val b = (roiTop + roiHeight).coerceIn(t, 1f)
+        return when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> floatArrayOf(t, 1f - r, b, 1f - l)
+            180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)
+            270 -> floatArrayOf(1f - b, l, 1f - t, r)
+            else -> floatArrayOf(l, t, r, b)
+        }
+    }
+
+    private fun updateRoiOverlay() {
+        roiOverlay.setRoi(roiLeft, roiTop, roiWidth, roiHeight)
     }
 
     private fun triggerZslBurst(triggerTimeMs: Long) {

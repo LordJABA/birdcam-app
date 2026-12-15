@@ -11,8 +11,8 @@ android {
         applicationId = "com.local.birdcam"
         minSdk = 29 // Android 10+ (scoped MediaStore, no legacy storage permissions needed)
         targetSdk = 35
-        versionCode = 8
-        versionName = "8"
+        versionCode = 9
+        versionName = "9"
     }
 
     buildFeatures {
