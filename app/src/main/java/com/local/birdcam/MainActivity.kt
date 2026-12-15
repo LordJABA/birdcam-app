@@ -126,6 +126,14 @@ class MainActivity : AppCompatActivity() {
     private var shutterNs = 1_000_000L // current selection; 0 = Auto
     private var isoValue = 800
 
+    // Step 2: Live brightness & highlight-clipping telemetry updated from MotionAnalyzer
+    // and measured analyzer cadence (FPS) so we can verify high-FPS pacing on the device.
+    @Volatile private var meanLuma = 0
+    @Volatile private var clippedHighlightPercent = 0.0
+    @Volatile private var measuredFps = 0.0
+    private var fpsFrameCount = 0
+    private var fpsWindowStartMs = 0L
+
     // Lens switching: every back-facing camera the device exposes (main, ultrawide, tele...)
     // Pair = cameraId to human label (focal length + camera id)
     private val backLenses = mutableListOf<Pair<String, String>>()
@@ -493,6 +501,16 @@ class MainActivity : AppCompatActivity() {
                 diopters.coerceIn(0f, maxFocusDiopters)
             )
 
+        // Lock target FPS range to [30, 30] (or [60, 60] if advertised) so the sensor
+        // and ImageAnalysis pipeline maintain steady high-rate pacing instead of
+        // dropping to 15 fps in dim conditions.
+        selectTargetFpsRange(info)?.let { targetRange ->
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                targetRange
+            )
+        }
+
         val isoRange: Range<Int>? = info.getCameraCharacteristic(
             CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
         )
@@ -578,8 +596,33 @@ class MainActivity : AppCompatActivity() {
         isoBtn.text = "ISO: $isoValue"
     }
 
+    // Prefer [60, 60] or [30, 30] when the lens advertises a locked range; otherwise
+    // fall back to a range whose upper bound reaches >= 30 fps.
+    private fun selectTargetFpsRange(info: Camera2CameraInfo): Range<Int>? {
+        val ranges = info.getCameraCharacteristic(
+            CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
+        ) ?: return null
+        if (ranges.isEmpty()) return null
+
+        ranges.firstOrNull { it.lower >= 60 && it.upper >= 60 }?.let { return it }
+        ranges.firstOrNull { it.lower == 30 && it.upper == 30 }?.let { return it }
+        ranges.firstOrNull { it.upper >= 30 }?.let { return it }
+        return ranges.maxByOrNull { it.upper }
+    }
+
     private fun shutterLabel(ns: Long): String =
         if (ns <= 0L) "Auto" else "1/${(1_000_000_000.0 / ns).toLong()}s"
+
+    private fun exposureHealthLabel(): String {
+        if (meanLuma == 0 && clippedHighlightPercent == 0.0) return "EV:--"
+        return when {
+            clippedHighlightPercent >= 2.0 ->
+                String.format(Locale.US, "EV:CLIP(%.1f%%)", clippedHighlightPercent)
+            meanLuma < 35 -> "EV:DARK($meanLuma)"
+            meanLuma > 215 -> "EV:BRIGHT($meanLuma)"
+            else -> "EV:OK($meanLuma)"
+        }
+    }
 
     private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
         private var prevLuma: ByteArray? = null
@@ -603,6 +646,19 @@ class MainActivity : AppCompatActivity() {
                 val rotationDegrees = image.imageInfo.rotationDegrees
                 val now = System.currentTimeMillis()
 
+                // Track rolling analyzer FPS over ~1-second windows.
+                fpsFrameCount++
+                if (fpsWindowStartMs == 0L) {
+                    fpsWindowStartMs = now
+                } else {
+                    val elapsedMs = now - fpsWindowStartMs
+                    if (elapsedMs >= 1000L) {
+                        measuredFps = (fpsFrameCount * 1000.0) / elapsedMs
+                        fpsFrameCount = 0
+                        fpsWindowStartMs = now
+                    }
+                }
+
                 // Subsample every 4th pixel for low CPU load and noise immunity
                 val step = 4
                 val sampledW = (width + step - 1) / step
@@ -611,17 +667,28 @@ class MainActivity : AppCompatActivity() {
                 val currentLuma = ByteArray(totalSamples)
 
                 var idx = 0
+                var lumaSum = 0L
+                var clippedCount = 0
                 var y = 0
                 while (y < height) {
                     val rowOffset = y * rowStride
                     var x = 0
                     while (x < width) {
                         if (idx < totalSamples && rowOffset + x < buffer.limit()) {
-                            currentLuma[idx++] = buffer.get(rowOffset + x)
+                            val sampleByte = buffer.get(rowOffset + x)
+                            val luma = sampleByte.toInt() and 0xFF
+                            currentLuma[idx++] = sampleByte
+                            lumaSum += luma
+                            if (luma > 250) clippedCount++
                         }
                         x += step
                     }
                     y += step
+                }
+
+                if (idx > 0) {
+                    meanLuma = (lumaSum / idx).toInt()
+                    clippedHighlightPercent = (clippedCount * 100.0) / idx
                 }
 
                 val previous = prevLuma
@@ -877,7 +944,8 @@ class MainActivity : AppCompatActivity() {
         )
         statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
                 "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
-                "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount | " +
+                "Sh ${shutterLabel(shutterNs)} ISO$isoValue ${exposureHealthLabel()} | " +
+                "FPS ${String.format(Locale.US, "%.0f", measuredFps)} | Shots $shotCount | " +
                 "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
     }
 
