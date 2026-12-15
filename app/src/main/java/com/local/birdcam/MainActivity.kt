@@ -965,7 +965,7 @@ class MainActivity : AppCompatActivity() {
             roiLeft * 100f,
             roiTop * 100f
         )
-        statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
+        statusText.text = "v${BuildConfig.VERSION_NAME} | $state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
                 "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
                 "Sh ${shutterLabel(shutterNs)} ISO$isoValue ${exposureHealthLabel()} | " +
                 "FPS ${String.format(Locale.US, "%.0f", measuredFps)} | Shots $shotCount | " +
