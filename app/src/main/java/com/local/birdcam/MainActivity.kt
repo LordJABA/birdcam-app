@@ -3,6 +3,9 @@ package com.local.birdcam
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
@@ -11,7 +14,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
-import android.view.Surface
+import android.util.Size
 import android.view.View
 import android.widget.Button
 import android.widget.SeekBar
@@ -27,13 +30,15 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -61,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var imageCapture: ImageCapture? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private lateinit var cameraExecutor: ExecutorService
+    private lateinit var ioExecutor: ExecutorService
 
     // FOCUS UNITS (the critical fix):
     //   LENS_INFO_MINIMUM_FOCUS_DISTANCE is in METERS (closest focusable distance)
@@ -70,19 +76,26 @@ class MainActivity : AppCompatActivity() {
     private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
-    // Focus bracketing burst: on trigger fire 1 + stops.size shots back to
-    // back to MINIMIZE_LATENCY. Shot "a" uses the CURRENT calibrated focus
-    // (seekbar) so the perched/arrival case is unchanged; shots b..d use the
-    // fixed corridor stops below. Field finding 2026-12-14: sharpest frames
-    // have the bird at 0.5-0.6 m (feeder distance) - the old 0.8/1.5/2.5 m
-    // stops all sat beyond that sweet spot, so near-bird frames came out soft.
-    // Stops now bracket 0.4-0.7 m around the zone; at f/1.8 depth of field is
-    // only about +/-10-20% at these ranges, so close spacing is the point.
-    // All frames are kept (TIT_<ts>_v<build>_a/b/c/d) - cull by hand or with
-    // the offline scorer; no in-app auto-delete.
-    private val focusBurstStopsMeters = listOf(0.4f, 0.55f, 0.7f)
-    private var burstIndex = -1 // -1 = not in burst
-    private var burstName = ""
+    // Step 1: Fixed-Focus Zero-Shutter-Lag (ZSL) Ring Buffer + Post-Trigger Burst.
+    // Instead of shifting LENS_FOCUS_DISTANCE mid-burst (which costs 25-45 ms per
+    // VCM step and stalls on JPEG disk I/O), we lock focus at the calibrated plane
+    // and continuously buffer the last 8 full-HD YUV frames (~260 ms at 30 fps).
+    // On trigger, we snapshot the pre-trigger ring buffer + 4 post-trigger frames
+    // in RAM and write JPEGs asynchronously on ioExecutor.
+    private val zslCapacity = 8
+    private val postTriggerCount = 4
+    private val zslBuffer = ArrayDeque<BufferedFrame>(zslCapacity)
+    private var postFramesRemaining = 0
+    private var activeBurstName = ""
+    private var activeBurstFrames = mutableListOf<BufferedFrame>()
+
+    private class BufferedFrame(
+        val nv21: ByteArray,
+        val width: Int,
+        val height: Int,
+        val rotationDegrees: Int,
+        val timestampMs: Long
+    )
 
     private var motionThreshold = 22 // luma delta 0-255
     private var minChangedPixelsRatio = 0.008 // 0.8% of ROI samples must move
@@ -98,9 +111,7 @@ class MainActivity : AppCompatActivity() {
     // TIME_RANGE / SENSOR_INFO_SENSITIVITY_RANGE), so a speed the sensor cannot
     // do never appears - no silent clamping. Selections are stored as VALUES
     // (ns / ISO int), so a lens switch or rotation remaps to the nearest
-    // supported option instead of a stale index. Exposure is session-level:
-    // every frame of the focus-bracketing burst shares it; only
-    // LENS_FOCUS_DISTANCE varies per frame.
+    // supported option instead of a stale index.
     private val canonicalShutterNs = listOf(
         125_000L,   // 1/8000s
         250_000L,   // 1/4000s
@@ -123,7 +134,7 @@ class MainActivity : AppCompatActivity() {
     private val isArmed = AtomicBoolean(false)
     private val isCapturing = AtomicBoolean(false)
     private val lastShotTimestamp = AtomicLong(0L)
-    private val cooldownMs = 700L // Minimum interval between shots
+    private val cooldownMs = 700L // Minimum interval between bursts
     private var shotCount = 0
 
     // ARM settle delay: the motion trigger stays gated for armDelayMs after
@@ -160,6 +171,7 @@ class MainActivity : AppCompatActivity() {
         armDelayBar = findViewById(R.id.armDelayBar)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
+        ioExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
 
         // Restore tuning state across config changes (rotation). Fields first,
@@ -298,10 +310,13 @@ class MainActivity : AppCompatActivity() {
             isArmed.set(nextState)
             armBtn.text = if (nextState) "DISARM" else "ARM"
             if (nextState) {
-                // New arm session: zero the counter and start the settle gate.
+                // New arm session: zero the counter, clear stale ZSL frames, and start settle gate.
                 shotCount = 0
+                motionAnalyzer.reset()
                 armTimestampMs = SystemClock.elapsedRealtime()
                 settlingShown = armDelayMs > 0L
+            } else {
+                motionAnalyzer.reset()
             }
             updateStatus()
         }
@@ -343,8 +358,6 @@ class MainActivity : AppCompatActivity() {
             backLenses.add(camId to "$label [cam $camId]")
         }
         if (backLenses.isEmpty()) {
-            // Should not happen (we hold CAMERA permission and bound DEFAULT_BACK before),
-            // but never leave the switcher with an empty list.
             backLenses.add("0" to "back [cam 0]")
         }
     }
@@ -367,15 +380,25 @@ class MainActivity : AppCompatActivity() {
             it.surfaceProvider = previewView.surfaceProvider
         }
 
-        // CAPTURE_MODE_MINIMIZE_LATENCY disables multi-frame HDR stacking
-        // so fast-moving birds don't ghost or miss the frame
         val capture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setJpegQuality(95)
             .build()
         imageCapture = capture
 
+        // Request 1920x1080 for ImageAnalysis so the ZSL ring buffer captures crisp,
+        // high-resolution frames while keeping subsampled motion analysis fast.
+        val analysisResolutionSelector = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(1920, 1080),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
+            .build()
+
         val imageAnalyzer = ImageAnalysis.Builder()
+            .setResolutionSelector(analysisResolutionSelector)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
             .also { it.setAnalyzer(cameraExecutor, motionAnalyzer) }
@@ -428,8 +451,6 @@ class MainActivity : AppCompatActivity() {
             focusSeekBar.progress =
                 ((currentFocusDiopters / maxFocusDiopters) * 1000).toInt().coerceIn(0, 1000)
 
-            // Exposure regulation is only honest if the HAL can actually honor
-            // manual exposure time + sensitivity; warn when it cannot.
             val capabilities = info.getCameraCharacteristic(
                 CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
             )
@@ -482,9 +503,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (shutterNs > 0L) {
-            // Manual: AE fully off, user-fixed shutter + user-fixed ISO.
-            // Clamped to the sensor's reported ranges (OEM implementations
-            // sometimes clamp narrower than they advertise).
             val exposureRange: Range<Long>? = info.getCameraCharacteristic(
                 CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
             )
@@ -508,8 +526,6 @@ class MainActivity : AppCompatActivity() {
                     iso
                 )
         } else {
-            // "Auto": let the device run AE (auto ISO too); manual exposure
-            // keys are dropped with the rebuild
             builder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_MODE,
                 CaptureRequest.CONTROL_AE_MODE_ON
@@ -570,6 +586,11 @@ class MainActivity : AppCompatActivity() {
 
         fun reset() {
             prevLuma = null
+            synchronized(zslBuffer) {
+                zslBuffer.clear()
+            }
+            postFramesRemaining = 0
+            activeBurstFrames.clear()
         }
 
         override fun analyze(image: ImageProxy) {
@@ -579,6 +600,8 @@ class MainActivity : AppCompatActivity() {
                 val rowStride = yPlane.rowStride
                 val width = image.width
                 val height = image.height
+                val rotationDegrees = image.imageInfo.rotationDegrees
+                val now = System.currentTimeMillis()
 
                 // Subsample every 4th pixel for low CPU load and noise immunity
                 val step = 4
@@ -604,15 +627,51 @@ class MainActivity : AppCompatActivity() {
                 val previous = prevLuma
                 prevLuma = currentLuma
 
+                // 1. If we are currently collecting post-trigger frames, grab this frame immediately
+                if (isCapturing.get() && postFramesRemaining > 0) {
+                    activeBurstFrames.add(
+                        BufferedFrame(
+                            nv21 = imageProxyToNv21(image),
+                            width = width,
+                            height = height,
+                            rotationDegrees = rotationDegrees,
+                            timestampMs = now
+                        )
+                    )
+                    postFramesRemaining--
+                    if (postFramesRemaining == 0) {
+                        val framesToSave = activeBurstFrames.toList()
+                        val burstId = activeBurstName
+                        activeBurstFrames.clear()
+                        isCapturing.set(false)
+                        flushBurstToDisk(burstId, framesToSave)
+                    }
+                    return
+                }
+
+                // 2. While ARMED (and not mid-burst), maintain the rolling ZSL ring buffer
+                if (isArmed.get() && !isCapturing.get()) {
+                    val frame = BufferedFrame(
+                        nv21 = imageProxyToNv21(image),
+                        width = width,
+                        height = height,
+                        rotationDegrees = rotationDegrees,
+                        timestampMs = now
+                    )
+                    synchronized(zslBuffer) {
+                        if (zslBuffer.size >= zslCapacity) {
+                            zslBuffer.removeFirst()
+                        }
+                        zslBuffer.addLast(frame)
+                    }
+                }
+
                 if (previous == null || previous.size != currentLuma.size) return
                 if (!isArmed.get() || isCapturing.get()) return
 
                 // ARM settle delay gate: the phone wobbles when the owner taps
                 // ARM; ignore motion until it settles so the trigger cannot
-                // launch a burst of empty photos. The gate sits after the
-                // prevLuma update above, so the first post-gate frame diffs
-                // against a current baseline - no stale-frame spike when the
-                // gate lapses.
+                // launch a burst of empty photos.
                 val settling = SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs
                 if (settling != settlingShown) {
                     settlingShown = settling
@@ -620,7 +679,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (settling) return
 
-                val now = System.currentTimeMillis()
                 if (now - lastShotTimestamp.get() < cooldownMs) return
 
                 // ROI in sampled-pixel coordinates, clamped to the sampled grid
@@ -646,7 +704,7 @@ class MainActivity : AppCompatActivity() {
                 val changedRatio = changedPixels.toDouble() / roiSamples
                 if (changedRatio >= minChangedPixelsRatio) {
                     lastShotTimestamp.set(now)
-                    takeBirdPhoto()
+                    triggerZslBurst(now)
                 }
             } finally {
                 image.close()
@@ -654,110 +712,142 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun takeBirdPhoto() {
-        val capture = imageCapture ?: return
+    private fun triggerZslBurst(triggerTimeMs: Long) {
         if (!isCapturing.compareAndSet(false, true)) return
 
-        // Focus bracketing burst: shot "a" at the current calibrated focus,
-        // then one shot per corridor stop. Focus is restored and the capture
-        // guard released when the burst completes or fails.
-        burstName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
-            .format(System.currentTimeMillis())
-        burstIndex = 0
-        captureBurstFrame(capture)
-    }
+        activeBurstName = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+            .format(triggerTimeMs)
+        activeBurstFrames.clear()
 
-    private fun captureBurstFrame(capture: ImageCapture) {
-        if (burstIndex < 0) return // burst aborted
-        val suffix = ('a'.code + burstIndex).toChar().toString()
-
-        // Shot a keeps the calibrated focus; shots b..d switch to corridor
-        // stops. LENS_FOCUS_DISTANCE is a per-frame request field, so no
-        // session reconfiguration is needed between burst frames.
-        val stopMeters = focusBurstStopsMeters.getOrNull(burstIndex - 1)
-        if (stopMeters != null) {
-            applyManualCamera2Settings(1f / stopMeters)
+        // Snapshot all pre-trigger frames currently sitting in the ZSL ring buffer
+        // (the final element in zslBuffer is the trigger frame itself).
+        synchronized(zslBuffer) {
+            activeBurstFrames.addAll(zslBuffer)
+            zslBuffer.clear()
         }
-
-        val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME,
-                "TIT_${burstName}_v${BuildConfig.VERSION_NAME}_$suffix")
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
-        }
-
-        val outputOptions = ImageCapture.OutputFileOptions.Builder(
-            contentResolver,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            contentValues
-        ).build()
-
-        // Capture-time orientation (baseline behavior, unchanged).
-        capture.setTargetRotation(previewView.display?.rotation ?: Surface.ROTATION_0)
-
-        Log.d(TAG, "Burst frame $suffix focus=${if (stopMeters != null) "1/${stopMeters}m" else "seekbar"}")
-
-        capture.takePicture(
-            outputOptions,
-            cameraExecutor,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    shotCount++
-                    stampPhoto(output.savedUri, exposureStamp(stopMeters, suffix))
-                    if (burstIndex < focusBurstStopsMeters.size) {
-                        burstIndex++
-                        captureBurstFrame(capture)
-                    } else {
-                        finishBurst()
-                    }
-                }
-
-                override fun onError(exc: ImageCaptureException) {
-                    Log.w(TAG, "Burst frame $suffix failed: ${exc.message}")
-                    finishBurst()
-                }
-            }
+        postFramesRemaining = postTriggerCount
+        Log.d(
+            TAG,
+            "ZSL triggered: captured ${activeBurstFrames.size} pre/trigger frames, collecting $postTriggerCount post frames"
         )
     }
 
-    // Provenance stamp: build + exposure + focus + frame letter, written to
-    // EXIF ImageDescription after save (filename also carries the build tag).
-    // Best-effort and fire-and-forget on its own thread - never fails the
-    // capture and never delays the burst.
-    private fun exposureStamp(stopMeters: Float?, frame: String): String {
-        val focus = if (stopMeters != null) {
-            String.format(Locale.US, "F%.2fD@%.2fm", 1f / stopMeters, stopMeters)
-        } else {
-            String.format(Locale.US, "F%.2fD(seekbar)", currentFocusDiopters)
-        }
-        return "BirdCam v" + BuildConfig.VERSION_NAME +
-            " Sh" + shutterLabel(shutterNs) +
-            " ISO" + isoValue + " " + focus + " frame " + frame
-    }
-
-    private fun stampPhoto(uri: Uri?, text: String) {
-        if (uri == null) return
-        Thread {
-            try {
-                contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                    ExifInterface(pfd.fileDescriptor).also { exif ->
-                        exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, text)
-                        exif.saveAttributes()
+    private fun flushBurstToDisk(burstId: String, frames: List<BufferedFrame>) {
+        ioExecutor.execute {
+            val total = frames.size
+            frames.forEachIndexed { index, frame ->
+                val suffix = ('a'.code + index).toChar().toString()
+                val displayName = "TIT_${burstId}_v${BuildConfig.VERSION_NAME}_$suffix"
+                try {
+                    val jpegBytes = nv21ToJpeg(frame.nv21, frame.width, frame.height, 95)
+                    val contentValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BirdCam")
                     }
+                    val uri = contentResolver.insert(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        contentValues
+                    )
+                    if (uri != null) {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jpegBytes)
+                        }
+                        shotCount++
+                        stampPhotoSync(
+                            uri,
+                            frame.rotationDegrees,
+                            exposureStamp(index, total, suffix)
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed saving ZSL frame $suffix", e)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "EXIF stamp failed", e)
             }
-        }.start()
+            runOnUiThread { updateStatus() }
+        }
     }
 
-    private fun finishBurst() {
-        // Restore the calibrated focus so the next trigger starts from the
-        // seekbar value again.
-        applyManualCamera2Settings()
-        isCapturing.set(false)
-        burstIndex = -1
-        runOnUiThread { updateStatus() }
+    private fun imageProxyToNv21(image: ImageProxy): ByteArray {
+        val width = image.width
+        val height = image.height
+        val ySize = width * height
+        val uvSize = width * height / 2
+        val nv21 = ByteArray(ySize + uvSize)
+
+        val yBuffer = image.planes[0].buffer
+        val uBuffer = image.planes[1].buffer
+        val vBuffer = image.planes[2].buffer
+
+        val yRowStride = image.planes[0].rowStride
+        val yPixelStride = image.planes[0].pixelStride
+        var pos = 0
+
+        if (yRowStride == width && yPixelStride == 1) {
+            yBuffer.rewind()
+            yBuffer.get(nv21, 0, ySize)
+            pos = ySize
+        } else {
+            for (row in 0 until height) {
+                val rowStart = row * yRowStride
+                for (col in 0 until width) {
+                    nv21[pos++] = yBuffer.get(rowStart + col * yPixelStride)
+                }
+            }
+        }
+
+        val vRowStride = image.planes[2].rowStride
+        val vPixelStride = image.planes[2].pixelStride
+        val uRowStride = image.planes[1].rowStride
+        val uPixelStride = image.planes[1].pixelStride
+        val chromaHeight = height / 2
+        val chromaWidth = width / 2
+
+        for (row in 0 until chromaHeight) {
+            val vRowStart = row * vRowStride
+            val uRowStart = row * uRowStride
+            for (col in 0 until chromaWidth) {
+                nv21[pos++] = vBuffer.get(vRowStart + col * vPixelStride)
+                nv21[pos++] = uBuffer.get(uRowStart + col * uPixelStride)
+            }
+        }
+        return nv21
+    }
+
+    private fun nv21ToJpeg(nv21: ByteArray, width: Int, height: Int, quality: Int): ByteArray {
+        val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+        val out = ByteArrayOutputStream()
+        yuvImage.compressToJpeg(Rect(0, 0, width, height), quality, out)
+        return out.toByteArray()
+    }
+
+    // Provenance stamp: build + exposure + fixed focus + frame position.
+    private fun exposureStamp(index: Int, total: Int, frame: String): String {
+        val focus = String.format(Locale.US, "F%.2fD(fixed)", currentFocusDiopters)
+        return "BirdCam v" + BuildConfig.VERSION_NAME +
+                " Sh" + shutterLabel(shutterNs) +
+                " ISO" + isoValue + " " + focus +
+                " ZSL[" + (index + 1) + "/" + total + "] frame " + frame
+    }
+
+    private fun stampPhotoSync(uri: Uri, rotationDegrees: Int, text: String) {
+        try {
+            val exifOrientation = when (rotationDegrees) {
+                90 -> ExifInterface.ORIENTATION_ROTATE_90
+                180 -> ExifInterface.ORIENTATION_ROTATE_180
+                270 -> ExifInterface.ORIENTATION_ROTATE_270
+                else -> ExifInterface.ORIENTATION_NORMAL
+            }
+            contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
+                ExifInterface(pfd.fileDescriptor).also { exif ->
+                    exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, text)
+                    exif.setAttribute(ExifInterface.TAG_ORIENTATION, exifOrientation.toString())
+                    exif.saveAttributes()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "EXIF stamp failed", e)
+        }
     }
 
     private fun updateStatus() {
@@ -786,14 +876,15 @@ class MainActivity : AppCompatActivity() {
             roiTop * 100f
         )
         statusText.text = "$state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
-            "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
-            "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount | " +
-            "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
+                "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
+                "Sh ${shutterLabel(shutterNs)} ISO$isoValue | Shots $shotCount | " +
+                "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
     }
 
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
+        ioExecutor.shutdown()
     }
 
     companion object {
