@@ -52,6 +52,13 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 If you prefer not to use adb: copy the APK to the phone, open it, allow
 "install from this source".
 
+## Automated APK builds
+
+Every push and pull request builds the debug APK in GitHub Actions. To download
+it, open the completed workflow run and download the `birdcam-debug-apk`
+artifact. Artifacts are retained for 14 days. This is a debug APK, not a
+release-signed build.
+
 ## Use
 
 1. Point the back camera at the feeder/perch outside the window.
