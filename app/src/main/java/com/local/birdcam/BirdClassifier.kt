@@ -95,11 +95,13 @@ object BirdClassifier {
      *  model's output instead of the proxy rule.
      */
     fun classify(luma: ByteArray): Float {
-        if (!initialised) return 0f
+        if (!initialised || luma.isEmpty()) return 0f
 
         // -------- proxy rule‑based classification --------
         // Normalise bytes 0‑255 → 0.0‑1.0 and compute mean fraction.
-        val sum = luma.fold(0f) { acc, b -> acc + b.toFloat() / 255f }
+        val sum = luma.fold(0f) { acc, b ->
+            acc + (b.toInt() and 0xFF).toFloat() / 255f
+        }
         val mean = sum / luma.size
         // Bird‑like: mostly bright pixels (e.g. bird against sky)
         return if (mean > 0.7f) 1.0f else 0.0f
