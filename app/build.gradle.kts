@@ -48,4 +48,5 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
 }

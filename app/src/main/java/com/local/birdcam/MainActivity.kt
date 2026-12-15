@@ -1,5 +1,7 @@
 package com.local.birdcam
 
+import com.local.birdcam.BirdClassifier
+
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
@@ -195,6 +197,7 @@ class MainActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         ioExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
+        BirdClassifier.init(this)
 
         loadSettings()
 
@@ -823,7 +826,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val changedRatio = changedPixels.toDouble() / roiSamples
-                if (changedRatio >= minChangedPixelsRatio) {
+                // Gate the burst behind a bird classifier – only trigger if the
+                // classifier indicates a bird is likely present.
+                if (changedRatio >= minChangedPixelsRatio && BirdClassifier.classify(currentLuma) > 0f) {
                     lastShotTimestamp.set(now)
                     triggerZslBurst(now)
                 }
