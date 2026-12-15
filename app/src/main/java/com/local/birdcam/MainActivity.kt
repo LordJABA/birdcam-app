@@ -16,6 +16,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.SeekBar
 import android.widget.TextView
@@ -49,6 +50,7 @@ import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
+    private lateinit var controlPanel: View
     private lateinit var statusText: TextView
     private lateinit var focusSeekBar: SeekBar
     private lateinit var thresholdSeekBar: SeekBar
@@ -165,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         previewView = findViewById(R.id.previewView)
+        controlPanel = findViewById(R.id.controlPanel)
         statusText = findViewById(R.id.statusText)
         focusSeekBar = findViewById(R.id.focusSeekBar)
         thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
@@ -181,6 +184,8 @@ class MainActivity : AppCompatActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         ioExecutor = Executors.newSingleThreadExecutor()
         motionAnalyzer = MotionAnalyzer()
+
+        loadSettings()
 
         // Restore tuning state across config changes (rotation). Fields first,
         // then bar positions BEFORE setupControls attaches listeners, so the
@@ -200,6 +205,7 @@ class MainActivity : AppCompatActivity() {
             if (s.getBoolean("armed", false)) {
                 isArmed.set(true)
                 armBtn.text = "DISARM"
+                applyArmUiState(true)
                 // Rotation usually means the phone just moved - restart the
                 // settle gate and show SETTLING until it lapses.
                 armTimestampMs = SystemClock.elapsedRealtime()
@@ -216,6 +222,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupControls()
+
+        previewView.setOnClickListener {
+            if (isArmed.get()) {
+                if (controlPanel.visibility == View.GONE) {
+                    controlPanel.visibility = View.VISIBLE
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
+                } else {
+                    controlPanel.visibility = View.GONE
+                    window.attributes = window.attributes.apply {
+                        screenBrightness = 0.01f
+                    }
+                }
+            }
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -317,6 +339,7 @@ class MainActivity : AppCompatActivity() {
             val nextState = !isArmed.get()
             isArmed.set(nextState)
             armBtn.text = if (nextState) "DISARM" else "ARM"
+            applyArmUiState(nextState)
             if (nextState) {
                 // New arm session: zero the counter, clear stale ZSL frames, and start settle gate.
                 shotCount = 0
@@ -953,6 +976,66 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         cameraExecutor.shutdown()
         ioExecutor.shutdown()
+    }
+
+    private fun applyArmUiState(armed: Boolean) {
+        if (armed) {
+            controlPanel.visibility = View.GONE
+            window.attributes = window.attributes.apply {
+                screenBrightness = 0.01f
+            }
+        } else {
+            controlPanel.visibility = View.VISIBLE
+            window.attributes = window.attributes.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+        }
+    }
+
+    private fun loadSettings() {
+        val prefs = getSharedPreferences("birdcam_prefs", MODE_PRIVATE)
+        currentFocusDiopters = prefs.getFloat("focusDiopters", currentFocusDiopters)
+        motionThreshold = prefs.getInt("motionThreshold", motionThreshold)
+        roiLeft = prefs.getFloat("roiLeft", 0f)
+        roiTop = prefs.getFloat("roiTop", 0f)
+        roiWidth = prefs.getFloat("roiWidth", 1f)
+        roiHeight = prefs.getFloat("roiHeight", 1f)
+        shutterNs = prefs.getLong("shutterNs", 1_000_000L)
+        isoValue = prefs.getInt("isoValue", 800)
+        armDelayMs = prefs.getLong("armDelayMs", 2000L)
+        lensIndex = prefs.getInt("lensIndex", 0)
+
+        focusSeekBar.progress = prefs.getInt("focusProgress", 0)
+        thresholdSeekBar.progress = prefs.getInt("thresholdProgress", 22)
+        roiXBar.progress = (roiLeft * 100).toInt()
+        roiYBar.progress = (roiTop * 100).toInt()
+        roiWBar.progress = (roiWidth * 100).toInt()
+        roiHBar.progress = (roiHeight * 100).toInt()
+        armDelayBar.progress = (armDelayMs / 500L).toInt()
+    }
+
+    private fun saveSettings() {
+        val prefs = getSharedPreferences("birdcam_prefs", MODE_PRIVATE)
+        prefs.edit().apply {
+            putInt("focusProgress", focusSeekBar.progress)
+            putFloat("focusDiopters", currentFocusDiopters)
+            putInt("thresholdProgress", thresholdSeekBar.progress)
+            putInt("motionThreshold", motionThreshold)
+            putFloat("roiLeft", roiLeft)
+            putFloat("roiTop", roiTop)
+            putFloat("roiWidth", roiWidth)
+            putFloat("roiHeight", roiHeight)
+            putLong("shutterNs", shutterNs)
+            putInt("isoValue", isoValue)
+            putLong("armDelayMs", armDelayMs)
+            putInt("lensIndex", lensIndex)
+            apply()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        saveSettings()
     }
 
     companion object {
