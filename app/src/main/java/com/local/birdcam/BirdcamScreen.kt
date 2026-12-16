@@ -517,10 +517,12 @@ fun RoiInteractiveOverlay(
             val contentHeight = contentWidth / previewAspectRatio
             val contentLeft = (containerSize.width - contentWidth) / 2f
             val contentTop = (containerSize.height - contentHeight) / 2f
-            val leftPx = contentLeft + (roi.x / 100f) * contentWidth
+            val leftPx = if (roi.w >= 100f) 0f else contentLeft + (roi.x / 100f) * contentWidth
+            val rightPx = if (roi.w >= 100f) containerSize.width else leftPx + (roi.w / 100f) * contentWidth
             val topPx = contentTop + (roi.y / 100f) * contentHeight
-            val widthPx = (roi.w / 100f) * contentWidth
-            val heightPx = (roi.h / 100f) * contentHeight
+            val bottomPx = topPx + (roi.h / 100f) * contentHeight
+            val widthPx = rightPx - leftPx
+            val heightPx = bottomPx - topPx
 
             // Outer Dimming + ROI Box Border + Handle Dots
             Canvas(modifier = Modifier.fillMaxSize()) {
