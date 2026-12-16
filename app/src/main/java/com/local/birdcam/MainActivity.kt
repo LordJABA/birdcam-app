@@ -1,7 +1,5 @@
 package com.local.birdcam
 
-import com.local.birdcam.BirdClassifier
-
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
@@ -13,6 +11,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -20,14 +20,11 @@ import android.util.Range
 import android.util.Rational
 import android.util.Size
 import android.view.Surface
-import android.view.View
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.SeekBar
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
@@ -44,6 +41,11 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
@@ -55,22 +57,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
+
     private lateinit var previewView: PreviewView
-    private lateinit var controlPanel: View
-    private lateinit var roiOverlay: RoiOverlayView
-    private lateinit var statusText: TextView
-    private lateinit var focusSeekBar: SeekBar
-    private lateinit var thresholdSeekBar: SeekBar
-    private lateinit var shutterModeBtn: Button
-    private lateinit var isoBtn: Button
-    private lateinit var armBtn: Button
-    private lateinit var lensBtn: Button
-    private lateinit var roiXBar: SeekBar
-    private lateinit var roiYBar: SeekBar
-    private lateinit var roiWBar: SeekBar
-    private lateinit var roiHBar: SeekBar
-    private lateinit var armDelayBar: SeekBar
 
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
@@ -78,20 +67,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var ioExecutor: ExecutorService
 
-    // FOCUS UNITS (the critical fix):
-    //   LENS_INFO_MINIMUM_FOCUS_DISTANCE is in METERS (closest focusable distance)
-    //   LENS_FOCUS_DISTANCE is in DIOPTERS (1/meters). Valid range ~ 0 .. 1/minFocusMeters.
+    // Focus parameters
     private var minFocusMeters = 0.15f
-    private var maxFocusDiopters = 1f / 0.15f // ~6.67D fallback
-    private var currentFocusDiopters = 2.2f   // ~45 cm, typical perch distance
+    private var maxFocusDiopters = 1f / 0.15f
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
-    // Step 1: Fixed-Focus Zero-Shutter-Lag (ZSL) Ring Buffer + Post-Trigger Burst.
-    // Instead of shifting LENS_FOCUS_DISTANCE mid-burst (which costs 25-45 ms per
-    // VCM step and stalls on JPEG disk I/O), we lock focus at the calibrated plane
-    // and continuously buffer the last 8 full-HD YUV frames (~260 ms at 30 fps).
-    // On trigger, we snapshot the pre-trigger ring buffer + 4 post-trigger frames
-    // in RAM and write JPEGs asynchronously on ioExecutor.
+    // Compose Reactive State
+    private var currentPhase by mutableStateOf(CameraPhase.DISARMED)
+    private var remainSeconds by mutableFloatStateOf(0f)
+    private var previewContentAspectRatio by mutableFloatStateOf(9f / 16f)
+    private var currentFocusDiopters by mutableFloatStateOf(2.2f)
+    private var motionThreshold by mutableIntStateOf(22)
+    private var armDelaySeconds by mutableFloatStateOf(2.0f)
+    private var currentShutter by mutableStateOf("1/1000")
+    private var currentIso by mutableIntStateOf(800)
+    private var currentRoi by mutableStateOf(Roi(46f, 18f, 34f, 36f))
+    private var currentMeanLuma by mutableIntStateOf(-1)
+    private var currentClippedHighlightPercent by mutableFloatStateOf(0f)
+    private var shotCount by mutableIntStateOf(0)
+    private var cameraWarnVisible by mutableStateOf(true)
+    private var lensToastNote by mutableStateOf("")
+    private var sessionTelemetryText by mutableStateOf("")
+
+    // ZSL Ring Buffer
     private val zslCapacity = 8
     private val postTriggerCount = 4
     private val zslBuffer = ArrayDeque<BufferedFrame>(zslCapacity)
@@ -107,21 +105,9 @@ class MainActivity : AppCompatActivity() {
         val timestampMs: Long
     )
 
-    private var motionThreshold = 22 // luma delta 0-255
-    private var minChangedPixelsRatio = 0.008 // 0.8% of ROI samples must move
+    private var minChangedPixelsRatio = 0.008
 
-    // Motion region of interest as fractions of frame (0..1). Default: full frame.
-    private var roiLeft = 0f
-    private var roiTop = 0f
-    private var roiWidth = 1f
-    private var roiHeight = 1f
-
-    // Exposure regulation: shutter + ISO cycle buttons. The option lists are
-    // built per lens from the sensor's reported ranges (SENSOR_INFO_EXPOSURE_
-    // TIME_RANGE / SENSOR_INFO_SENSITIVITY_RANGE), so a speed the sensor cannot
-    // do never appears - no silent clamping. Selections are stored as VALUES
-    // (ns / ISO int), so a lens switch or rotation remaps to the nearest
-    // supported option instead of a stale index.
+    // Exposure options mapped per lens
     private val canonicalShutterNs = listOf(
         125_000L,   // 1/8000s
         250_000L,   // 1/4000s
@@ -131,37 +117,31 @@ class MainActivity : AppCompatActivity() {
     )
     private val canonicalIso = listOf(100, 200, 400, 800, 1600, 3200)
 
-    private var shutterOptions = mutableListOf<Pair<String, Long>>() // label to ns; 0 = Auto
+    private var shutterOptions = mutableListOf<Pair<String, Long>>()
     private var isoOptions = mutableListOf<Int>()
-    private var shutterNs = 1_000_000L // current selection; 0 = Auto
+    private var shutterNs = 1_000_000L
     private var isoValue = 800
 
-    // Step 2: Live brightness & highlight-clipping telemetry updated from MotionAnalyzer
-    // and measured analyzer cadence (FPS) so we can verify high-FPS pacing on the device.
+    // Telemetry
     @Volatile private var meanLuma = 0
     @Volatile private var clippedHighlightPercent = 0.0
     @Volatile private var measuredFps = 0.0
     private var fpsFrameCount = 0
     private var fpsWindowStartMs = 0L
 
-    // Lens switching: every back-facing camera the device exposes (main, ultrawide, tele...)
-    // Pair = cameraId to human label (focal length + camera id)
+    // Lens handling
     private val backLenses = mutableListOf<Pair<String, String>>()
     private var lensIndex = 0
 
     private val isArmed = AtomicBoolean(false)
     private val isCapturing = AtomicBoolean(false)
     private val lastShotTimestamp = AtomicLong(0L)
-    private val cooldownMs = 700L // Minimum interval between bursts
-    private var shotCount = 0
+    private val cooldownMs = 700L
 
-    // ARM settle delay: the motion trigger stays gated for armDelayMs after
-    // ARM so finger wobble on the button cannot launch a burst of empty
-    // photos. 0 disables the gate. elapsedRealtime is monotonic, so the
-    // gate survives device sleeps.
-    private var armDelayMs = 2000L
     private var armTimestampMs = 0L
-    private var settlingShown = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var settleRunnable: Runnable? = null
+    private var noteRunnable: Runnable? = null
 
     private lateinit var motionAnalyzer: MotionAnalyzer
 
@@ -172,27 +152,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
 
-        previewView = findViewById(R.id.previewView)
-        controlPanel = findViewById(R.id.controlPanel)
-        roiOverlay = findViewById(R.id.roiOverlay)
-        statusText = findViewById(R.id.statusText)
-        focusSeekBar = findViewById(R.id.focusSeekBar)
-        thresholdSeekBar = findViewById(R.id.thresholdSeekBar)
-        shutterModeBtn = findViewById(R.id.shutterModeBtn)
-        isoBtn = findViewById(R.id.isoBtn)
-        armBtn = findViewById(R.id.armBtn)
-        lensBtn = findViewById(R.id.lensBtn)
-        roiXBar = findViewById(R.id.roiXBar)
-        roiYBar = findViewById(R.id.roiYBar)
-        roiWBar = findViewById(R.id.roiWBar)
-        roiHBar = findViewById(R.id.roiHBar)
-        armDelayBar = findViewById(R.id.armDelayBar)
-
-        // FIT_CENTER: the whole camera image is visible (letterboxed), so the ROI
-        // overlay maps 1:1 onto what the analyzer sees. FILL_CENTER would crop.
-        previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
+        previewView = PreviewView(this).apply {
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+        }
 
         cameraExecutor = Executors.newSingleThreadExecutor()
         ioExecutor = Executors.newSingleThreadExecutor()
@@ -201,56 +164,93 @@ class MainActivity : AppCompatActivity() {
 
         loadSettings()
 
-        // Restore tuning state across config changes (rotation). Fields first,
-        // then bar positions BEFORE setupControls attaches listeners, so the
-        // programmatic setProgress calls fire no spurious callbacks.
         savedInstanceState?.let { s ->
             currentFocusDiopters = s.getFloat("focusDiopters", currentFocusDiopters)
             motionThreshold = s.getInt("motionThreshold", motionThreshold)
-            roiLeft = s.getFloat("roiLeft", 0f)
-            roiTop = s.getFloat("roiTop", 0f)
-            roiWidth = s.getFloat("roiWidth", 1f)
-            roiHeight = s.getFloat("roiHeight", 1f)
+            currentRoi = Roi(
+                x = s.getFloat("roiLeft", 0.46f) * 100f,
+                y = s.getFloat("roiTop", 0.18f) * 100f,
+                w = s.getFloat("roiWidth", 0.34f) * 100f,
+                h = s.getFloat("roiHeight", 0.36f) * 100f
+            )
             shutterNs = s.getLong("shutterNs", 1_000_000L)
             isoValue = s.getInt("isoValue", 800)
-            armDelayMs = s.getLong("armDelayMs", 2000L)
+            armDelaySeconds = s.getFloat("armDelaySeconds", 2.0f)
             lensIndex = s.getInt("lensIndex", 0)
             shotCount = s.getInt("shotCount", 0)
             if (s.getBoolean("armed", false)) {
                 isArmed.set(true)
-                armBtn.text = "DISARM"
-                applyArmUiState(true)
-                // Rotation usually means the phone just moved - restart the
-                // settle gate and show SETTLING until it lapses.
+                applyScreenDimming(true)
                 armTimestampMs = SystemClock.elapsedRealtime()
-                settlingShown = armDelayMs > 0L
+                if (armDelaySeconds <= 0f) {
+                    currentPhase = CameraPhase.ARMED
+                } else {
+                    currentPhase = CameraPhase.SETTLING
+                    remainSeconds = armDelaySeconds
+                    scheduleSettlingCountdown()
+                }
             }
-            focusSeekBar.progress = s.getInt("focusProgress", 0)
-            thresholdSeekBar.progress = s.getInt("thresholdProgress", 22)
-            roiXBar.progress = (roiLeft * 100).toInt()
-            roiYBar.progress = (roiTop * 100).toInt()
-            roiWBar.progress = (roiWidth * 100).toInt()
-            roiHBar.progress = (roiHeight * 100).toInt()
-            armDelayBar.progress = (armDelayMs / 500L).toInt()
-            updateStatus()
         }
 
-        setupControls()
-        updateRoiOverlay()
+        updateSessionTelemetry()
 
-        previewView.setOnClickListener {
-            if (isArmed.get()) {
-                if (controlPanel.visibility == View.GONE) {
-                    controlPanel.visibility = View.VISIBLE
-                    window.attributes = window.attributes.apply {
-                        screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                    }
-                } else {
-                    controlPanel.visibility = View.GONE
-                    window.attributes = window.attributes.apply {
-                        screenBrightness = 0.01f
-                    }
-                }
+        setContent {
+            val selectedLensIndex = if (backLenses.isEmpty()) 0 else lensIndex % backLenses.size
+            val lensName = backLenses.getOrNull(selectedLensIndex)?.second
+                ?.substringBefore(" [cam ") ?: "Back"
+            val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            val fallbackAspectRatio = if (isPortrait) 9f / 16f else 16f / 9f
+            val marks = marksFor(maxFocusDiopters)
+            val focusProgress = diopterToSlider(currentFocusDiopters, marks)
+
+            BirdcamTheme {
+                BirdcamStudio(
+                    previewView = previewView,
+                    lensName = lensName,
+                    lensSwitchEnabled = backLenses.size > 1,
+                    previewAspectRatio = previewContentAspectRatio.takeIf { it > 0f } ?: fallbackAspectRatio,
+                    phase = currentPhase,
+                    remain = remainSeconds,
+                    shutter = currentShutter,
+                    iso = currentIso,
+                    meanLuma = currentMeanLuma,
+                    clippedHighlightPercent = currentClippedHighlightPercent,
+                    diopter = currentFocusDiopters,
+                    progress = focusProgress,
+                    marks = marks,
+                    threshold = motionThreshold,
+                    delay = armDelaySeconds,
+                    roi = currentRoi,
+                    shots = shotCount,
+                    sessionText = sessionTelemetryText,
+                    warn = cameraWarnVisible,
+                    lensNote = lensToastNote,
+                    onLensClick = { cycleLens() },
+                    onPictureClick = { /* Picture tapped */ },
+                    onWarnDismiss = { cameraWarnVisible = false },
+                    onShutterClick = { cycleShutter() },
+                    onIsoClick = { cycleIso() },
+                    onFocusChange = { newProgress ->
+                        currentFocusDiopters = sliderToDiopter(newProgress, marks)
+                        applyManualCamera2Settings()
+                        updateSessionTelemetry()
+                    },
+                    onSenseChange = { newSense ->
+                        motionThreshold = newSense.coerceAtLeast(5)
+                        updateSessionTelemetry()
+                    },
+                    onDelayChange = { delta ->
+                        val next = ((armDelaySeconds + delta * 0.5f) * 10f).toInt() / 10f
+                        armDelaySeconds = next.coerceIn(0f, 5.0f)
+                        updateSessionTelemetry()
+                    },
+                    onRoiChange = { newRoi ->
+                        currentRoi = clampRoi(newRoi)
+                        resetMotionAnalyzer()
+                        updateSessionTelemetry()
+                    },
+                    onArmClick = { toggleArm() }
+                )
             }
         }
 
@@ -265,131 +265,129 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putInt("focusProgress", focusSeekBar.progress)
         outState.putFloat("focusDiopters", currentFocusDiopters)
-        outState.putInt("thresholdProgress", thresholdSeekBar.progress)
         outState.putInt("motionThreshold", motionThreshold)
-        outState.putFloat("roiLeft", roiLeft)
-        outState.putFloat("roiTop", roiTop)
-        outState.putFloat("roiWidth", roiWidth)
-        outState.putFloat("roiHeight", roiHeight)
+        outState.putFloat("roiLeft", currentRoi.x / 100f)
+        outState.putFloat("roiTop", currentRoi.y / 100f)
+        outState.putFloat("roiWidth", currentRoi.w / 100f)
+        outState.putFloat("roiHeight", currentRoi.h / 100f)
         outState.putLong("shutterNs", shutterNs)
-        outState.putInt("isoValue", isoValue)
-        outState.putLong("armDelayMs", armDelayMs)
+        outState.putInt("isoValue", currentIso)
+        outState.putFloat("armDelaySeconds", armDelaySeconds)
         outState.putInt("lensIndex", lensIndex)
         outState.putInt("shotCount", shotCount)
         outState.putBoolean("armed", isArmed.get())
     }
 
-    private fun setupControls() {
-        focusSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                currentFocusDiopters = (progress / 1000f) * maxFocusDiopters
-                applyManualCamera2Settings()
-                updateStatus()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
+    private fun showLensToast(note: String) {
+        lensToastNote = note
+        noteRunnable?.let { mainHandler.removeCallbacks(it) }
+        noteRunnable = Runnable { lensToastNote = "" }
+        mainHandler.postDelayed(noteRunnable!!, 2400L)
+    }
 
-        thresholdSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                motionThreshold = progress.coerceAtLeast(5)
-                updateStatus()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-
-        val roiListener = object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                when (sb?.id) {
-                    R.id.roiXBar -> roiLeft = progress / 100f
-                    R.id.roiYBar -> roiTop = progress / 100f
-                    R.id.roiWBar -> roiWidth = progress / 100f
-                    R.id.roiHBar -> roiHeight = progress / 100f
-                    else -> Unit
-                }
-                resetMotionAnalyzer() // drop one frame so ROI edges don't cause a spike
-                updateRoiOverlay()
-                updateStatus()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        }
-        roiXBar.setOnSeekBarChangeListener(roiListener)
-        roiYBar.setOnSeekBarChangeListener(roiListener)
-        roiWBar.setOnSeekBarChangeListener(roiListener)
-        roiHBar.setOnSeekBarChangeListener(roiListener)
-
-        armDelayBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                armDelayMs = progress * 500L
-                updateStatus()
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-
-        shutterModeBtn.setOnClickListener {
-            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
-            if (shutterOptions.isEmpty()) return@setOnClickListener
-            val idx = shutterOptions.indexOfFirst { it.second == shutterNs }
-            shutterNs = shutterOptions[(idx + 1) % shutterOptions.size].second
-            applyManualCamera2Settings()
-            updateExposureButtons()
-            updateStatus()
-        }
-
-        isoBtn.setOnClickListener {
-            if (isCapturing.get()) return@setOnClickListener // never mix exposure mid-burst
-            if (isoOptions.isEmpty()) return@setOnClickListener
-            val idx = isoOptions.indexOf(isoValue)
-            isoValue = isoOptions[(idx + 1) % isoOptions.size]
-            applyManualCamera2Settings()
-            updateExposureButtons()
-            updateStatus()
-        }
-
-        armBtn.setOnClickListener {
-            val nextState = !isArmed.get()
-            isArmed.set(nextState)
-            armBtn.text = if (nextState) "DISARM" else "ARM"
-            applyArmUiState(nextState)
-            if (nextState) {
-                // New arm session: zero the counter, clear stale ZSL frames, and start settle gate.
-                shotCount = 0
-                resetMotionAnalyzer()
-                armTimestampMs = SystemClock.elapsedRealtime()
-                settlingShown = armDelayMs > 0L
+    private fun cycleLens() {
+        if (backLenses.size < 2) return
+        val previousFocus = currentFocusDiopters
+        lensIndex = (lensIndex + 1) % backLenses.size
+        bindSelectedLens()
+        val selectedLensName = backLenses[lensIndex].second.substringBefore(" [cam ")
+        showLensToast(
+            if (currentFocusDiopters < previousFocus - 0.01f) {
+                "$selectedLensName only reaches ${formatFocus(currentFocusDiopters)}."
             } else {
-                resetMotionAnalyzer()
+                "$selectedLensName. Still at ${formatFocus(currentFocusDiopters)}."
             }
-            updateStatus()
+        )
+    }
+
+    private fun cycleShutter() {
+        if (isCapturing.get() || shutterOptions.isEmpty()) return
+        val idx = shutterOptions.indexOfFirst { it.second == shutterNs }
+        val next = shutterOptions[(idx + 1) % shutterOptions.size]
+        shutterNs = next.second
+        currentShutter = next.first
+        applyManualCamera2Settings()
+        updateSessionTelemetry()
+    }
+
+    private fun cycleIso() {
+        if (isCapturing.get() || isoOptions.isEmpty()) return
+        val idx = isoOptions.indexOf(currentIso)
+        val next = isoOptions[(idx + 1) % isoOptions.size]
+        currentIso = next
+        isoValue = next
+        applyManualCamera2Settings()
+        updateSessionTelemetry()
+    }
+
+    private fun toggleArm() {
+        if (currentPhase != CameraPhase.DISARMED) {
+            // Disarm or cancel
+            isArmed.set(false)
+            currentPhase = CameraPhase.DISARMED
+            settleRunnable?.let { mainHandler.removeCallbacks(it) }
+            resetMotionAnalyzer()
+            applyScreenDimming(false)
+            updateSessionTelemetry()
+            return
         }
 
-        lensBtn.setOnClickListener {
-            if (backLenses.size < 2) return@setOnClickListener
-            lensIndex = (lensIndex + 1) % backLenses.size
-            bindSelectedLens()
-            Toast.makeText(this, "Lens: ${backLenses[lensIndex].second}", Toast.LENGTH_SHORT).show()
+        // Arming
+        shotCount = 0
+        resetMotionAnalyzer()
+        isArmed.set(true)
+        applyScreenDimming(true)
+
+        if (armDelaySeconds <= 0f) {
+            currentPhase = CameraPhase.ARMED
+        } else {
+            currentPhase = CameraPhase.SETTLING
+            remainSeconds = armDelaySeconds
+            armTimestampMs = SystemClock.elapsedRealtime()
+            scheduleSettlingCountdown()
+        }
+        updateSessionTelemetry()
+    }
+
+    private fun scheduleSettlingCountdown() {
+        settleRunnable?.let { mainHandler.removeCallbacks(it) }
+        settleRunnable = object : Runnable {
+            override fun run() {
+                val elapsedSec = (SystemClock.elapsedRealtime() - armTimestampMs) / 1000f
+                val rem = (armDelaySeconds - elapsedSec).coerceAtLeast(0f)
+                remainSeconds = (rem * 10f).toInt() / 10f
+                if (rem <= 0f) {
+                    currentPhase = CameraPhase.ARMED
+                    updateSessionTelemetry()
+                } else if (currentPhase == CameraPhase.SETTLING) {
+                    mainHandler.postDelayed(this, 100L)
+                }
+            }
+        }
+        mainHandler.post(settleRunnable!!)
+    }
+
+    private fun applyScreenDimming(dimmed: Boolean) {
+        runOnUiThread {
+            window.attributes = window.attributes.apply {
+                screenBrightness = if (dimmed) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
         }
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
             val provider = cameraProviderFuture.get()
             cameraProvider = provider
             discoverBackLenses(provider)
-            // Only worth showing the switcher when the phone actually has 2+ back lenses
-            lensBtn.visibility = if (backLenses.size > 1) View.VISIBLE else View.GONE
             bindSelectedLens()
         }, ContextCompat.getMainExecutor(this))
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun discoverBackLenses(provider: ProcessCameraProvider) {
         backLenses.clear()
         for (info in provider.availableCameraInfos) {
@@ -407,16 +405,15 @@ class MainActivity : AppCompatActivity() {
         if (backLenses.isEmpty()) {
             backLenses.add("0" to "back [cam 0]")
         }
+        lensIndex %= backLenses.size
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun bindSelectedLens() {
         val provider = cameraProvider ?: return
-        val chosen = backLenses.getOrNull(lensIndex) ?: backLenses.first()
+        val chosen = backLenses.getOrNull(lensIndex % backLenses.size) ?: backLenses.first()
         val chosenId = chosen.first
 
-        // Pin CameraX to exactly this camera id (DEFAULT_BACK_CAMERA would
-        // always resolve to the phone's default logical lens)
         val selector = CameraSelector.Builder()
             .addCameraFilter { cameraInfos ->
                 cameraInfos.filter { Camera2CameraInfo.from(it).cameraId == chosenId }
@@ -433,8 +430,6 @@ class MainActivity : AppCompatActivity() {
             .build()
         imageCapture = capture
 
-        // Request 1920x1080 for ImageAnalysis so the ZSL ring buffer captures crisp,
-        // high-resolution frames while keeping subsampled motion analysis fast.
         val analysisResolutionSelector = ResolutionSelector.Builder()
             .setResolutionStrategy(
                 ResolutionStrategy(
@@ -452,9 +447,6 @@ class MainActivity : AppCompatActivity() {
 
         try {
             provider.unbindAll()
-            // One shared ViewPort (16:9 upright, 9:16 in portrait) so Preview and
-            // ImageAnalysis cover the identical field of view. Without it Preview
-            // defaults to 4:3 and the ROI overlay would not match the analyzer.
             val portrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
             val aspect = if (portrait) Rational(9, 16) else Rational(16, 9)
             val displayRotation = previewView.display?.rotation ?: Surface.ROTATION_0
@@ -467,14 +459,21 @@ class MainActivity : AppCompatActivity() {
                 .addUseCase(capture)
                 .addUseCase(imageAnalyzer)
                 .build()
-            roiOverlay.setContentAspect(if (portrait) 9f / 16f else 16f / 9f)
             camera = provider.bindToLifecycle(this, selector, useCaseGroup)
+            preview.resolutionInfo?.let { resolutionInfo ->
+                val cropWidth = resolutionInfo.cropRect.width()
+                val cropHeight = resolutionInfo.cropRect.height()
+                if (cropWidth > 0 && cropHeight > 0) {
+                    val rotated = resolutionInfo.rotationDegrees % 180 != 0
+                    previewContentAspectRatio = if (rotated) {
+                        cropHeight.toFloat() / cropWidth
+                    } else {
+                        cropWidth.toFloat() / cropHeight
+                    }
+                }
+            }
         } catch (e: Exception) {
-            Toast.makeText(
-                this,
-                "Cannot bind lens ${chosen.second}: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Cannot bind lens ${chosen.second}: ${e.message}", Toast.LENGTH_LONG).show()
             return
         }
 
@@ -488,11 +487,6 @@ class MainActivity : AppCompatActivity() {
                 minFocusMeters = minFocus
             } else {
                 minFocusMeters = 0.15f
-                Toast.makeText(
-                    this,
-                    "LENS_INFO_MINIMUM_FOCUS_DISTANCE not reported - using 0.15 m fallback",
-                    Toast.LENGTH_LONG
-                ).show()
             }
             maxFocusDiopters = 1f / minFocusMeters
 
@@ -500,53 +494,23 @@ class MainActivity : AppCompatActivity() {
                 CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL
             ) ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
-            if (hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY) {
-                Toast.makeText(
-                    this,
-                    "LEGACY camera HAL: manual focus lock will NOT work on this device",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-
-            // Keep the user's diopter setting if the new lens reaches it; clamp otherwise.
-            // Diopters are physical (1/m), so the same perch distance stays in range.
             currentFocusDiopters = currentFocusDiopters.coerceIn(0f, maxFocusDiopters)
-            focusSeekBar.progress =
-                ((currentFocusDiopters / maxFocusDiopters) * 1000).toInt().coerceIn(0, 1000)
-
-            val capabilities = info.getCameraCharacteristic(
-                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
-            )
-            if (capabilities == null ||
-                !capabilities.contains(
-                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
-                )
-            ) {
-                Toast.makeText(
-                    this,
-                    "Camera lacks MANUAL_SENSOR capability - shutter/ISO regulation may be ignored",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
 
             buildExposureOptions(info)
-
             applyManualCamera2Settings()
-            updateStatus()
+            updateSessionTelemetry()
         }
 
-        lensBtn.text = "Lens: ${chosen.second}"
-        resetMotionAnalyzer() // sensor resolution may change with the lens; drop one frame
+        resetMotionAnalyzer()
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun applyManualCamera2Settings(diopters: Float = currentFocusDiopters) {
         val cam = camera ?: return
         val control = Camera2CameraControl.from(cam.cameraControl)
         val info = Camera2CameraInfo.from(cam.cameraInfo)
 
         val builder = CaptureRequestOptions.Builder()
-            // Lock manual focus so window glass reflections never pull focus
             .setCaptureRequestOption(
                 CaptureRequest.CONTROL_AF_MODE,
                 CaptureRequest.CONTROL_AF_MODE_OFF
@@ -556,9 +520,6 @@ class MainActivity : AppCompatActivity() {
                 diopters.coerceIn(0f, maxFocusDiopters)
             )
 
-        // Lock target FPS range to [30, 30] (or [60, 60] if advertised) so the sensor
-        // and ImageAnalysis pipeline maintain steady high-rate pacing instead of
-        // dropping to 15 fps in dim conditions.
         selectTargetFpsRange(info)?.let { targetRange ->
             builder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
@@ -570,9 +531,9 @@ class MainActivity : AppCompatActivity() {
             CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
         )
         val iso = if (isoRange != null) {
-            isoValue.coerceIn(isoRange.lower, isoRange.upper)
+            currentIso.coerceIn(isoRange.lower, isoRange.upper)
         } else {
-            isoValue
+            currentIso
         }
 
         if (shutterNs > 0L) {
@@ -608,8 +569,7 @@ class MainActivity : AppCompatActivity() {
         control.setCaptureRequestOptions(builder.build())
     }
 
-    // Exposure option lists are per lens: built from the sensor's reported
-    // ranges at bind time, selections remapped to the nearest supported value.
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun buildExposureOptions(info: Camera2CameraInfo) {
         val exposureRange: Range<Long>? = info.getCameraCharacteristic(
             CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
@@ -631,28 +591,24 @@ class MainActivity : AppCompatActivity() {
         )
         isoOptions.clear()
         if (isoRange == null) {
-            isoOptions.add(isoValue)
+            isoOptions.add(currentIso)
         } else {
             for (iso in canonicalIso) {
                 if (isoRange.contains(iso)) isoOptions.add(iso)
             }
             if (isoOptions.isEmpty()) {
-                isoOptions.add(isoValue.coerceIn(isoRange.lower, isoRange.upper))
+                isoOptions.add(currentIso.coerceIn(isoRange.lower, isoRange.upper))
             }
         }
-        if (isoOptions.none { it == isoValue }) {
-            isoValue = isoOptions.minByOrNull { abs(it - isoValue) } ?: isoValue
+        if (isoOptions.none { it == currentIso }) {
+            currentIso = isoOptions.minByOrNull { abs(it - currentIso) } ?: currentIso
+            isoValue = currentIso
         }
-        updateExposureButtons()
+
+        currentShutter = shutterLabel(shutterNs)
     }
 
-    private fun updateExposureButtons() {
-        shutterModeBtn.text = "Shutter: ${shutterLabel(shutterNs)}"
-        isoBtn.text = "ISO: $isoValue"
-    }
-
-    // Prefer [60, 60] or [30, 30] when the lens advertises a locked range; otherwise
-    // fall back to a range whose upper bound reaches >= 30 fps.
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun selectTargetFpsRange(info: Camera2CameraInfo): Range<Int>? {
         val ranges = info.getCameraCharacteristic(
             CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
@@ -666,21 +622,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shutterLabel(ns: Long): String =
-        if (ns <= 0L) "Auto" else "1/${(1_000_000_000.0 / ns).toLong()}s"
+        if (ns <= 0L) "Auto" else "1/${(1_000_000_000.0 / ns).toLong()}"
 
-    private fun exposureHealthLabel(): String {
-        if (meanLuma == 0 && clippedHighlightPercent == 0.0) return "EV:--"
-        return when {
-            clippedHighlightPercent >= 2.0 ->
-                String.format(Locale.US, "EV:CLIP(%.1f%%)", clippedHighlightPercent)
-            meanLuma < 35 -> "EV:DARK($meanLuma)"
-            meanLuma > 215 -> "EV:BRIGHT($meanLuma)"
-            else -> "EV:OK($meanLuma)"
+    private fun updateSessionTelemetry() {
+        val stateStr = when (currentPhase) {
+            CameraPhase.DISARMED -> "DISARMED"
+            CameraPhase.SETTLING -> "SETTLING"
+            CameraPhase.ARMED -> "ARMED"
         }
+        val hwStr = when (hardwareLevel) {
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+            else -> "LEVEL_3"
+        }
+        val exp = exposure(currentMeanLuma, currentClippedHighlightPercent)
+
+        sessionTelemetryText = listOf(
+            "v${BuildConfig.VERSION_NAME}  $stateStr  $hwStr",
+            "Focus ${engineerFocus(currentFocusDiopters)}",
+            "Thr $motionThreshold",
+            "ROI ${currentRoi.w.toInt()}%x${currentRoi.h.toInt()}%@${currentRoi.x.toInt()},${currentRoi.y.toInt()}",
+            "Sh ${if (currentShutter == "Auto") "Auto" else "${currentShutter}s"}  ISO $currentIso",
+            exp.line,
+            "Dly ${String.format(Locale.US, "%.1fs", armDelaySeconds)}",
+            "Shots $shotCount"
+        ).joinToString("\n")
     }
 
     private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
         private var prevLuma: ByteArray? = null
+        private var lastExposureUiUpdateMs = 0L
 
         fun reset() {
             prevLuma = null
@@ -702,7 +674,6 @@ class MainActivity : AppCompatActivity() {
                 val rotationDegrees = image.imageInfo.rotationDegrees
                 val now = System.currentTimeMillis()
 
-                // Track rolling analyzer FPS over ~1-second windows.
                 fpsFrameCount++
                 if (fpsWindowStartMs == 0L) {
                     fpsWindowStartMs = now
@@ -715,7 +686,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // Subsample every 4th pixel for low CPU load and noise immunity
                 val step = 4
                 val sampledW = (width + step - 1) / step
                 val sampledH = (height + step - 1) / step
@@ -745,12 +715,21 @@ class MainActivity : AppCompatActivity() {
                 if (idx > 0) {
                     meanLuma = (lumaSum / idx).toInt()
                     clippedHighlightPercent = (clippedCount * 100.0) / idx
+                    if (lastExposureUiUpdateMs == 0L || now - lastExposureUiUpdateMs >= 1000L) {
+                        lastExposureUiUpdateMs = now
+                        val sampledMeanLuma = meanLuma
+                        val sampledClippedPercent = clippedHighlightPercent.toFloat()
+                        mainHandler.post {
+                            currentMeanLuma = sampledMeanLuma
+                            currentClippedHighlightPercent = sampledClippedPercent
+                            updateSessionTelemetry()
+                        }
+                    }
                 }
 
                 val previous = prevLuma
                 prevLuma = currentLuma
 
-                // 1. If we are currently collecting post-trigger frames, grab this frame immediately
                 if (isCapturing.get() && postFramesRemaining > 0) {
                     activeBurstFrames.add(
                         BufferedFrame(
@@ -772,7 +751,6 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
 
-                // 2. While ARMED (and not mid-burst), maintain the rolling ZSL ring buffer
                 if (isArmed.get() && !isCapturing.get()) {
                     val frame = BufferedFrame(
                         nv21 = imageProxyToNv21(image),
@@ -792,20 +770,9 @@ class MainActivity : AppCompatActivity() {
                 if (previous == null || previous.size != currentLuma.size) return
                 if (!isArmed.get() || isCapturing.get()) return
 
-                // ARM settle delay gate: the phone wobbles when the owner taps
-                // ARM; ignore motion until it settles so the trigger cannot
-                // launch a burst of empty photos.
-                val settling = SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs
-                if (settling != settlingShown) {
-                    settlingShown = settling
-                    runOnUiThread { updateStatus() }
-                }
-                if (settling) return
-
+                if (currentPhase == CameraPhase.SETTLING) return
                 if (now - lastShotTimestamp.get() < cooldownMs) return
 
-                // ROI is defined in upright display space; the buffer is in raw
-                // sensor orientation, so map it through rotationDegrees first.
                 val bufRoi = roiInBufferSpace(rotationDegrees)
                 val rLeft = (bufRoi[0] * sampledW).toInt().coerceIn(0, sampledW)
                 val rTop = (bufRoi[1] * sampledH).toInt().coerceIn(0, sampledH)
@@ -827,8 +794,6 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val changedRatio = changedPixels.toDouble() / roiSamples
-                // Gate the burst behind a bird classifier – only trigger if the
-                // classifier indicates a bird is likely present.
                 if (changedRatio >= minChangedPixelsRatio && BirdClassifier.classify(currentLuma) > 0f) {
                     lastShotTimestamp.set(now)
                     triggerZslBurst(now)
@@ -839,17 +804,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Upright (display-space) ROI -> raw ImageProxy buffer space, as fractions
-    // [left, top, right, bottom]. rotationDegrees is the clockwise rotation that
-    // makes the buffer upright, so a buffer point (x, y) appears upright at:
-    //   0:   (x, y)       90:  (1 - y, x)
-    //   180: (1 - x, 1 - y)   270: (y, 1 - x)
-    // The cases below are the inverse of that, applied to the ROI's two corners.
     private fun roiInBufferSpace(rotationDegrees: Int): FloatArray {
-        val l = roiLeft.coerceIn(0f, 1f)
-        val t = roiTop.coerceIn(0f, 1f)
-        val r = (roiLeft + roiWidth).coerceIn(l, 1f)
-        val b = (roiTop + roiHeight).coerceIn(t, 1f)
+        val l = (currentRoi.x / 100f).coerceIn(0f, 1f)
+        val t = (currentRoi.y / 100f).coerceIn(0f, 1f)
+        val r = ((currentRoi.x + currentRoi.w) / 100f).coerceIn(l, 1f)
+        val b = ((currentRoi.y + currentRoi.h) / 100f).coerceIn(t, 1f)
         return when (((rotationDegrees % 360) + 360) % 360) {
             90 -> floatArrayOf(t, 1f - r, b, 1f - l)
             180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)
@@ -863,10 +822,6 @@ class MainActivity : AppCompatActivity() {
         cameraExecutor.execute { motionAnalyzer.reset() }
     }
 
-    private fun updateRoiOverlay() {
-        roiOverlay.setRoi(roiLeft, roiTop, roiWidth, roiHeight)
-    }
-
     private fun triggerZslBurst(triggerTimeMs: Long) {
         if (!isCapturing.compareAndSet(false, true)) return
 
@@ -874,17 +829,11 @@ class MainActivity : AppCompatActivity() {
             .format(triggerTimeMs)
         activeBurstFrames.clear()
 
-        // Snapshot all pre-trigger frames currently sitting in the ZSL ring buffer
-        // (the final element in zslBuffer is the trigger frame itself).
         synchronized(zslBuffer) {
             activeBurstFrames.addAll(zslBuffer)
             zslBuffer.clear()
         }
         postFramesRemaining = postTriggerCount
-        Log.d(
-            TAG,
-            "ZSL triggered: captured ${activeBurstFrames.size} pre/trigger frames, collecting $postTriggerCount post frames"
-        )
     }
 
     private fun flushBurstToDisk(burstId: String, frames: List<BufferedFrame>) {
@@ -919,7 +868,7 @@ class MainActivity : AppCompatActivity() {
                     Log.w(TAG, "Failed saving ZSL frame $suffix", e)
                 }
             }
-            runOnUiThread { updateStatus() }
+            runOnUiThread { updateSessionTelemetry() }
         }
     }
 
@@ -976,12 +925,11 @@ class MainActivity : AppCompatActivity() {
         return out.toByteArray()
     }
 
-    // Provenance stamp: build + exposure + fixed focus + frame position.
     private fun exposureStamp(index: Int, total: Int, frame: String): String {
         val focus = String.format(Locale.US, "F%.2fD(fixed)", currentFocusDiopters)
         return "BirdCam v" + BuildConfig.VERSION_NAME +
                 " Sh" + shutterLabel(shutterNs) +
-                " ISO" + isoValue + " " + focus +
+                " ISO" + currentIso + " " + focus +
                 " ZSL[" + (index + 1) + "/" + total + "] frame " + frame
     }
 
@@ -1005,94 +953,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateStatus() {
-        val state = when {
-            !isArmed.get() -> "DISARMED"
-            SystemClock.elapsedRealtime() - armTimestampMs < armDelayMs -> "SETTLING"
-            else -> "ARMED"
-        }
-        val approxMeters = if (currentFocusDiopters > 0.05f) {
-            String.format(Locale.US, "%.2fm", 1f / currentFocusDiopters)
-        } else {
-            "Inf"
-        }
-        val hw = when (hardwareLevel) {
-            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY!!"
-            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
-            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
-            else -> "LEVEL_3"
-        }
-        val roi = String.format(
-            Locale.US,
-            "%.0f%%x%.0f%%@%.0f,%.0f",
-            roiWidth * 100f,
-            roiHeight * 100f,
-            roiLeft * 100f,
-            roiTop * 100f
-        )
-        statusText.text = "v${BuildConfig.VERSION_NAME} | $state | $hw | Focus ${String.format(Locale.US, "%.2f", currentFocusDiopters)}D " +
-                "(~$approxMeters) | Thr $motionThreshold | ROI $roi | " +
-                "Sh ${shutterLabel(shutterNs)} ISO$isoValue ${exposureHealthLabel()} | " +
-                "FPS ${String.format(Locale.US, "%.0f", measuredFps)} | Shots $shotCount | " +
-                "Dly ${String.format(Locale.US, "%.1f", armDelayMs / 1000f)}s"
-    }
-
     override fun onDestroy() {
         super.onDestroy()
         cameraExecutor.shutdown()
         ioExecutor.shutdown()
     }
 
-    private fun applyArmUiState(armed: Boolean) {
-        if (armed) {
-            controlPanel.visibility = View.GONE
-            window.attributes = window.attributes.apply {
-                screenBrightness = 0.01f
-            }
-        } else {
-            controlPanel.visibility = View.VISIBLE
-            window.attributes = window.attributes.apply {
-                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            }
-        }
-    }
-
     private fun loadSettings() {
         val prefs = getSharedPreferences("birdcam_prefs", MODE_PRIVATE)
         currentFocusDiopters = prefs.getFloat("focusDiopters", currentFocusDiopters)
         motionThreshold = prefs.getInt("motionThreshold", motionThreshold)
-        roiLeft = prefs.getFloat("roiLeft", 0f)
-        roiTop = prefs.getFloat("roiTop", 0f)
-        roiWidth = prefs.getFloat("roiWidth", 1f)
-        roiHeight = prefs.getFloat("roiHeight", 1f)
+        val rx = prefs.getFloat("roiLeft", 0.46f) * 100f
+        val ry = prefs.getFloat("roiTop", 0.18f) * 100f
+        val rw = prefs.getFloat("roiWidth", 0.34f) * 100f
+        val rh = prefs.getFloat("roiHeight", 0.36f) * 100f
+        currentRoi = Roi(rx, ry, rw, rh)
         shutterNs = prefs.getLong("shutterNs", 1_000_000L)
-        isoValue = prefs.getInt("isoValue", 800)
-        armDelayMs = prefs.getLong("armDelayMs", 2000L)
+        currentIso = prefs.getInt("isoValue", 800)
+        isoValue = currentIso
+        armDelaySeconds = prefs.getFloat("armDelaySeconds", 2.0f)
         lensIndex = prefs.getInt("lensIndex", 0)
-
-        focusSeekBar.progress = prefs.getInt("focusProgress", 0)
-        thresholdSeekBar.progress = prefs.getInt("thresholdProgress", 22)
-        roiXBar.progress = (roiLeft * 100).toInt()
-        roiYBar.progress = (roiTop * 100).toInt()
-        roiWBar.progress = (roiWidth * 100).toInt()
-        roiHBar.progress = (roiHeight * 100).toInt()
-        armDelayBar.progress = (armDelayMs / 500L).toInt()
     }
 
     private fun saveSettings() {
         val prefs = getSharedPreferences("birdcam_prefs", MODE_PRIVATE)
         prefs.edit().apply {
-            putInt("focusProgress", focusSeekBar.progress)
             putFloat("focusDiopters", currentFocusDiopters)
-            putInt("thresholdProgress", thresholdSeekBar.progress)
             putInt("motionThreshold", motionThreshold)
-            putFloat("roiLeft", roiLeft)
-            putFloat("roiTop", roiTop)
-            putFloat("roiWidth", roiWidth)
-            putFloat("roiHeight", roiHeight)
+            putFloat("roiLeft", currentRoi.x / 100f)
+            putFloat("roiTop", currentRoi.y / 100f)
+            putFloat("roiWidth", currentRoi.w / 100f)
+            putFloat("roiHeight", currentRoi.h / 100f)
             putLong("shutterNs", shutterNs)
-            putInt("isoValue", isoValue)
-            putLong("armDelayMs", armDelayMs)
+            putInt("isoValue", currentIso)
+            putFloat("armDelaySeconds", armDelaySeconds)
             putInt("lensIndex", lensIndex)
             apply()
         }
