@@ -481,14 +481,16 @@ fun RoiInteractiveOverlay(
     onDragStateChange: (Boolean) -> Unit
 ) {
     var containerSize by remember { mutableStateOf(Size.Zero) }
+    val currentRoi by androidx.compose.runtime.rememberUpdatedState(roi)
+    val currentOnRoiChange by androidx.compose.runtime.rememberUpdatedState(onRoiChange)
+    val currentOnDragStateChange by androidx.compose.runtime.rememberUpdatedState(onDragStateChange)
 
     val strokeColor = when (phase) {
         CameraPhase.SETTLING -> BirdcamColors.Amber
         else -> BirdcamColors.Signal
     }
 
-    val handleRadius = with(LocalDensity.current) { 14.dp.toPx() }
-    val dotRadius = with(LocalDensity.current) { 5.dp.toPx() }
+    val dotRadius = with(LocalDensity.current) { 6.dp.toPx() }
 
     Box(
         modifier = Modifier
@@ -503,7 +505,7 @@ fun RoiInteractiveOverlay(
             val widthPx = (roi.w / 100f) * containerSize.width
             val heightPx = (roi.h / 100f) * containerSize.height
 
-            // Outer Dimming + ROI Box Border
+            // Outer Dimming + ROI Box Border + Handle Dots
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val fullRect = Rect(0f, 0f, containerSize.width, containerSize.height)
                 val roiRect = Rect(leftPx, topPx, leftPx + widthPx, topPx + heightPx)
@@ -522,86 +524,86 @@ fun RoiInteractiveOverlay(
                     size = Size(widthPx, heightPx),
                     style = Stroke(width = 3.dp.toPx())
                 )
+
+                // Draw 4 Handle Dots
+                val handlePositions = listOf(
+                    Offset(leftPx, topPx),
+                    Offset(leftPx + widthPx, topPx),
+                    Offset(leftPx, topPx + heightPx),
+                    Offset(leftPx + widthPx, topPx + heightPx)
+                )
+                for (pos in handlePositions) {
+                    drawCircle(color = BirdcamColors.Paper, radius = dotRadius, center = pos)
+                    drawCircle(color = strokeColor, radius = dotRadius + 2.dp.toPx(), center = pos, style = Stroke(width = 2.dp.toPx()))
+                }
             }
 
-            // Move Drag Area
+            // Body Move Drag Target
+            val density = LocalDensity.current
+            val boxLeftDp = with(density) { leftPx.toDp() }
+            val boxTopDp = with(density) { topPx.toDp() }
+            val boxWidthDp = with(density) { widthPx.toDp() }
+            val boxHeightDp = with(density) { heightPx.toDp() }
+
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(containerSize, roi) {
+                    .padding(start = boxLeftDp, top = boxTopDp)
+                    .size(boxWidthDp, boxHeightDp)
+                    .pointerInput(containerSize) {
                         detectDragGestures(
-                            onDragStart = { onDragStateChange(true) },
-                            onDragEnd = {
-                                onDragStateChange(false)
-                                onRoiChange(clampRoi(Roi(
-                                    x = roi.x.toInt().toFloat(),
-                                    y = roi.y.toInt().toFloat(),
-                                    w = roi.w.toInt().toFloat(),
-                                    h = roi.h.toInt().toFloat()
-                                )))
-                            },
-                            onDragCancel = { onDragStateChange(false) },
+                            onDragStart = { currentOnDragStateChange(true) },
+                            onDragEnd = { currentOnDragStateChange(false) },
+                            onDragCancel = { currentOnDragStateChange(false) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 val dxPct = (dragAmount.x / containerSize.width) * 100f
                                 val dyPct = (dragAmount.y / containerSize.height) * 100f
-                                onRoiChange(clampRoi(Roi(
-                                    x = roi.x + dxPct,
-                                    y = roi.y + dyPct,
-                                    w = roi.w,
-                                    h = roi.h
+                                val updated = currentRoi
+                                currentOnRoiChange(clampRoi(Roi(
+                                    x = updated.x + dxPct,
+                                    y = updated.y + dyPct,
+                                    w = updated.w,
+                                    h = updated.h
                                 )))
                             }
                         )
                     }
             )
 
-            // Corner Handles (NW, NE, SW, SE)
-            val handles = listOf(
+            // Corner Handles (NW, NE, SW, SE) with 44dp Touch Target
+            val touchSizeDp = 44.dp
+            val touchSizePx = with(density) { touchSizeDp.toPx() }
+
+            val corners = listOf(
                 Corner.NW to Offset(leftPx, topPx),
                 Corner.NE to Offset(leftPx + widthPx, topPx),
                 Corner.SW to Offset(leftPx, topPx + heightPx),
                 Corner.SE to Offset(leftPx + widthPx, topPx + heightPx)
             )
 
-            for ((corner, pos) in handles) {
-                Canvas(
+            for ((corner, pos) in corners) {
+                val startDp = with(density) { (pos.x - touchSizePx / 2f).toDp() }
+                val topDp = with(density) { (pos.y - touchSizePx / 2f).toDp() }
+
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(corner, containerSize, roi) {
+                        .padding(start = startDp, top = topDp)
+                        .size(touchSizeDp)
+                        .pointerInput(corner, containerSize) {
                             detectDragGestures(
-                                onDragStart = { onDragStateChange(true) },
-                                onDragEnd = {
-                                    onDragStateChange(false)
-                                    onRoiChange(clampRoi(Roi(
-                                        x = roi.x.toInt().toFloat(),
-                                        y = roi.y.toInt().toFloat(),
-                                        w = roi.w.toInt().toFloat(),
-                                        h = roi.h.toInt().toFloat()
-                                    )))
-                                },
-                                onDragCancel = { onDragStateChange(false) },
+                                onDragStart = { currentOnDragStateChange(true) },
+                                onDragEnd = { currentOnDragStateChange(false) },
+                                onDragCancel = { currentOnDragStateChange(false) },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     val dxPct = (dragAmount.x / containerSize.width) * 100f
                                     val dyPct = (dragAmount.y / containerSize.height) * 100f
-                                    onRoiChange(clampRoi(resizeRoi(roi, corner, dxPct, dyPct)))
+                                    val updated = currentRoi
+                                    currentOnRoiChange(clampRoi(resizeRoi(updated, corner, dxPct, dyPct)))
                                 }
                             )
                         }
-                ) {
-                    drawCircle(
-                        color = BirdcamColors.Paper,
-                        radius = dotRadius,
-                        center = pos
-                    )
-                    drawCircle(
-                        color = strokeColor,
-                        radius = dotRadius + 2.dp.toPx(),
-                        center = pos,
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                }
+                )
             }
 
             // Coach Text Overlay
@@ -612,8 +614,7 @@ fun RoiInteractiveOverlay(
                     "Aim at the feeder"
                 }
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize(),
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopStart
                 ) {
                     Box(
