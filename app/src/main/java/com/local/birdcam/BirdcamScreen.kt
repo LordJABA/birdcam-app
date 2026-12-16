@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -547,7 +548,7 @@ fun RoiInteractiveOverlay(
 
             Box(
                 modifier = Modifier
-                    .padding(start = boxLeftDp, top = boxTopDp)
+                    .offset(x = boxLeftDp, y = boxTopDp)
                     .size(boxWidthDp, boxHeightDp)
                     .pointerInput(containerSize) {
                         detectDragGestures(
@@ -587,7 +588,7 @@ fun RoiInteractiveOverlay(
 
                 Box(
                     modifier = Modifier
-                        .padding(start = startDp, top = topDp)
+                        .offset(x = startDp, y = topDp)
                         .size(touchSizeDp)
                         .pointerInput(corner, containerSize) {
                             detectDragGestures(
@@ -613,16 +614,16 @@ fun RoiInteractiveOverlay(
                 } else {
                     "Aim at the feeder"
                 }
+                val coachLeftDp = with(density) { (leftPx + widthPx / 2f - 60.dp.toPx()).toDp().coerceAtLeast(16.dp) }
+                val coachTopDp = with(density) { (topPx + heightPx / 2f - 14.dp.toPx()).toDp().coerceAtLeast(16.dp) }
+
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopStart
                 ) {
                     Box(
                         modifier = Modifier
-                            .padding(
-                                start = with(LocalDensity.current) { (leftPx + widthPx / 2f - 60.dp.toPx()).toDp().coerceAtLeast(16.dp) },
-                                top = with(LocalDensity.current) { (topPx + heightPx / 2f - 14.dp.toPx()).toDp().coerceAtLeast(16.dp) }
-                            )
+                            .offset(x = coachLeftDp, y = coachTopDp)
                             .background(
                                 BirdcamColors.Ink.copy(alpha = 0.72f),
                                 RoundedCornerShape(100)
