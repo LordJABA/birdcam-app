@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         previewView = PreviewView(this).apply {
-            scaleType = PreviewView.ScaleType.FIT_CENTER
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
 
         cameraExecutor = Executors.newSingleThreadExecutor()
@@ -194,8 +194,6 @@ class MainActivity : ComponentActivity() {
         updateSessionTelemetry()
 
         setContent {
-            val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-            val previewAspectRatio = if (isPortrait) 9f / 16f else 16f / 9f
             val selectedLensIndex = if (backLenses.isEmpty()) 0 else lensIndex % backLenses.size
             val lensName = backLenses.getOrNull(selectedLensIndex)?.second
                 ?.substringBefore(" [cam ") ?: "Back"
@@ -207,7 +205,6 @@ class MainActivity : ComponentActivity() {
                     previewView = previewView,
                     lensName = lensName,
                     lensSwitchEnabled = backLenses.size > 1,
-                    previewAspectRatio = previewAspectRatio,
                     phase = currentPhase,
                     remain = remainSeconds,
                     shutter = currentShutter,
@@ -792,10 +789,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun roiInBufferSpace(rotationDegrees: Int): FloatArray {
-        val l = (currentRoi.x / 100f).coerceIn(0f, 1f)
-        val t = (currentRoi.y / 100f).coerceIn(0f, 1f)
-        val r = ((currentRoi.x + currentRoi.w) / 100f).coerceIn(l, 1f)
-        val b = ((currentRoi.y + currentRoi.h) / 100f).coerceIn(t, 1f)
+        val viewportAspect = if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
+            9f / 16f
+        } else {
+            16f / 9f
+        }
+        val viewAspect = if (previewView.width > 0 && previewView.height > 0) {
+            previewView.width.toFloat() / previewView.height
+        } else {
+            viewportAspect
+        }
+        val visibleRoi = roiWithinFillCenterCrop(currentRoi, viewAspect, viewportAspect)
+        val l = (visibleRoi.x / 100f).coerceIn(0f, 1f)
+        val t = (visibleRoi.y / 100f).coerceIn(0f, 1f)
+        val r = ((visibleRoi.x + visibleRoi.w) / 100f).coerceIn(l, 1f)
+        val b = ((visibleRoi.y + visibleRoi.h) / 100f).coerceIn(t, 1f)
         return when (((rotationDegrees % 360) + 360) % 360) {
             90 -> floatArrayOf(t, 1f - r, b, 1f - l)
             180 -> floatArrayOf(1f - r, 1f - b, 1f - l, 1f - t)

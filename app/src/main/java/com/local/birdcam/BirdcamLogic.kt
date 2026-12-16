@@ -138,6 +138,22 @@ fun clampRoi(roi: Roi): Roi {
     return Roi(x, y, w, h)
 }
 
+fun roiWithinFillCenterCrop(roi: Roi, viewAspect: Float, viewportAspect: Float): Roi {
+    if (viewAspect <= 0f || viewportAspect <= 0f) return roi
+
+    val visibleWidth = if (viewAspect < viewportAspect) viewAspect / viewportAspect else 1f
+    val visibleHeight = if (viewAspect > viewportAspect) viewportAspect / viewAspect else 1f
+    val left = (1f - visibleWidth) / 2f
+    val top = (1f - visibleHeight) / 2f
+
+    return Roi(
+        x = (left + roi.x / 100f * visibleWidth) * 100f,
+        y = (top + roi.y / 100f * visibleHeight) * 100f,
+        w = roi.w / 100f * visibleWidth * 100f,
+        h = roi.h / 100f * visibleHeight * 100f
+    )
+}
+
 fun resizeRoi(start: Roi, corner: Corner, dx: Float, dy: Float): Roi {
     var x = start.x
     var y = start.y
