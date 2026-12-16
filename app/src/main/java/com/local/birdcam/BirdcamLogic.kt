@@ -18,19 +18,6 @@ typealias Shutter = String
 val SHUTTERS = listOf("1/8000", "1/4000", "1/2000", "1/1000", "1/500", "Auto")
 val ISOS = listOf(100, 200, 400, 800, 1600, 3200)
 
-data class Lens(
-    val id: String,
-    val name: String,
-    val mm: Int,
-    val maxD: Float
-)
-
-val LENSES = listOf(
-    Lens("main", "Main", 24, 6.67f),
-    Lens("wide", "Ultrawide", 13, 5.0f),
-    Lens("tele", "Telephoto", 70, 3.5f)
-)
-
 data class Sense(val label: String, val value: Int)
 
 val SENSES = listOf(

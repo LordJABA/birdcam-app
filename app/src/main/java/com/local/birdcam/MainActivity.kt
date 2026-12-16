@@ -189,15 +189,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
             val previewAspectRatio = if (isPortrait) 9f / 16f else 16f / 9f
-            val lens = LENSES.getOrNull(lensIndex % LENSES.size) ?: LENSES.first()
+            val selectedLensIndex = if (backLenses.isEmpty()) 0 else lensIndex % backLenses.size
+            val lensName = backLenses.getOrNull(selectedLensIndex)?.second
+                ?.substringBefore(" [cam ") ?: "Back"
             val marks = marksFor(maxFocusDiopters)
             val focusProgress = diopterToSlider(currentFocusDiopters, marks)
 
             BirdcamTheme {
                 BirdcamStudio(
                     previewView = previewView,
-                    lensName = lens.name,
-                    lensMm = lens.mm,
+                    lensName = lensName,
+                    lensSwitchEnabled = backLenses.size > 1,
                     previewAspectRatio = previewAspectRatio,
                     phase = currentPhase,
                     remain = remainSeconds,
@@ -277,19 +279,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun cycleLens() {
-        val nextIdx = (lensIndex + 1) % LENSES.size
-        lensIndex = nextIdx
-        val nextLens = LENSES[nextIdx]
-        val capped = currentFocusDiopters.coerceAtMost(nextLens.maxD)
-        val clamped = capped < currentFocusDiopters - 0.01f
-        currentFocusDiopters = capped
-
-        showLensToast(
-            if (clamped) "${nextLens.name} only reaches ${formatFocus(nextLens.maxD)}."
-            else "${nextLens.name}. Still at ${formatFocus(capped)}."
-        )
-
+        if (backLenses.size < 2) return
+        val previousFocus = currentFocusDiopters
+        lensIndex = (lensIndex + 1) % backLenses.size
         bindSelectedLens()
+        val selectedLensName = backLenses[lensIndex].second.substringBefore(" [cam ")
+        showLensToast(
+            if (currentFocusDiopters < previousFocus - 0.01f) {
+                "$selectedLensName only reaches ${formatFocus(currentFocusDiopters)}."
+            } else {
+                "$selectedLensName. Still at ${formatFocus(currentFocusDiopters)}."
+            }
+        )
     }
 
     private fun cycleShutter() {
@@ -396,6 +397,7 @@ class MainActivity : ComponentActivity() {
         if (backLenses.isEmpty()) {
             backLenses.add("0" to "back [cam 0]")
         }
+        lensIndex %= backLenses.size
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)

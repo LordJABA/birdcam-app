@@ -81,7 +81,7 @@ enum class CameraPhase {
 fun BirdcamStudio(
     previewView: PreviewView,
     lensName: String,
-    lensMm: Int,
+    lensSwitchEnabled: Boolean,
     previewAspectRatio: Float,
     phase: CameraPhase,
     remain: Float,
@@ -198,7 +198,8 @@ fun BirdcamStudio(
 
             // TopBar
             TopBar(
-                lensMm = lensMm,
+                lensName = lensName,
+                lensSwitchEnabled = lensSwitchEnabled,
                 phase = phase,
                 remain = remain,
                 tuneOpen = tuneOpen,
@@ -283,7 +284,8 @@ fun BirdcamStudio(
 
 @Composable
 fun TopBar(
-    lensMm: Int,
+    lensName: String,
+    lensSwitchEnabled: Boolean,
     phase: CameraPhase,
     remain: Float,
     tuneOpen: Boolean,
@@ -307,7 +309,7 @@ fun TopBar(
                     RoundedCornerShape(100)
                 )
                 .border(1.dp, BirdcamColors.Line, RoundedCornerShape(100))
-                .clickable { onLensClick() }
+                .clickable(enabled = lensSwitchEnabled) { onLensClick() }
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Icon(
@@ -318,7 +320,7 @@ fun TopBar(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "$lensMm mm",
+                text = lensName,
                 color = BirdcamColors.Paper,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium
