@@ -179,8 +179,15 @@ class MainActivity : ComponentActivity() {
             shotCount = s.getInt("shotCount", 0)
             if (s.getBoolean("armed", false)) {
                 isArmed.set(true)
-                currentPhase = CameraPhase.ARMED
                 applyScreenDimming(true)
+                armTimestampMs = SystemClock.elapsedRealtime()
+                if (armDelaySeconds <= 0f) {
+                    currentPhase = CameraPhase.ARMED
+                } else {
+                    currentPhase = CameraPhase.SETTLING
+                    remainSeconds = armDelaySeconds
+                    scheduleSettlingCountdown()
+                }
             }
         }
 
