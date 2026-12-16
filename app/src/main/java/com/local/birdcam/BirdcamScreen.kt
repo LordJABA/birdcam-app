@@ -87,6 +87,8 @@ fun BirdcamStudio(
     remain: Float,
     shutter: String,
     iso: Int,
+    meanLuma: Int,
+    clippedHighlightPercent: Float,
     diopter: Float,
     progress: Int,
     marks: List<Float>,
@@ -113,7 +115,7 @@ fun BirdcamStudio(
     var isDragging by remember { mutableStateOf(false) }
     var aimed by remember { mutableStateOf(false) }
 
-    val light = exposure(shutter, iso)
+    val light = exposure(meanLuma, clippedHighlightPercent)
     val open = tuneOpen || sheetOpen
     val dimmed = !tuneOpen && phase != CameraPhase.DISARMED
 

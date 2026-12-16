@@ -81,6 +81,8 @@ class MainActivity : ComponentActivity() {
     private var currentShutter by mutableStateOf("1/1000")
     private var currentIso by mutableIntStateOf(800)
     private var currentRoi by mutableStateOf(Roi(46f, 18f, 34f, 36f))
+    private var currentMeanLuma by mutableIntStateOf(-1)
+    private var currentClippedHighlightPercent by mutableFloatStateOf(0f)
     private var shotCount by mutableIntStateOf(0)
     private var cameraWarnVisible by mutableStateOf(true)
     private var lensToastNote by mutableStateOf("")
@@ -201,6 +203,8 @@ class MainActivity : ComponentActivity() {
                     remain = remainSeconds,
                     shutter = currentShutter,
                     iso = currentIso,
+                    meanLuma = currentMeanLuma,
+                    clippedHighlightPercent = currentClippedHighlightPercent,
                     diopter = currentFocusDiopters,
                     progress = focusProgress,
                     marks = marks,
@@ -610,7 +614,7 @@ class MainActivity : ComponentActivity() {
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
             else -> "LEVEL_3"
         }
-        val exp = exposure(currentShutter, currentIso)
+        val exp = exposure(currentMeanLuma, currentClippedHighlightPercent)
 
         sessionTelemetryText = listOf(
             "v${BuildConfig.VERSION_NAME}  $stateStr  $hwStr",
@@ -626,6 +630,7 @@ class MainActivity : ComponentActivity() {
 
     private inner class MotionAnalyzer : ImageAnalysis.Analyzer {
         private var prevLuma: ByteArray? = null
+        private var lastExposureUiUpdateMs = 0L
 
         fun reset() {
             prevLuma = null
@@ -688,6 +693,16 @@ class MainActivity : ComponentActivity() {
                 if (idx > 0) {
                     meanLuma = (lumaSum / idx).toInt()
                     clippedHighlightPercent = (clippedCount * 100.0) / idx
+                    if (lastExposureUiUpdateMs == 0L || now - lastExposureUiUpdateMs >= 1000L) {
+                        lastExposureUiUpdateMs = now
+                        val sampledMeanLuma = meanLuma
+                        val sampledClippedPercent = clippedHighlightPercent.toFloat()
+                        mainHandler.post {
+                            currentMeanLuma = sampledMeanLuma
+                            currentClippedHighlightPercent = sampledClippedPercent
+                            updateSessionTelemetry()
+                        }
+                    }
                 }
 
                 val previous = prevLuma

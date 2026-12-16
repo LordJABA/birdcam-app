@@ -1,8 +1,5 @@
 package com.local.birdcam
 
-import kotlin.math.abs
-import kotlin.math.log2
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class Roi(
@@ -128,24 +125,21 @@ fun senseLabel(value: Int): String {
 }
 
 enum class LightWord(val label: String) {
-    AUTO("Auto"), EVEN("Even"), DARK("Dark"), HOT("Hot")
+    UNKNOWN("Waiting"), EVEN("Even"), DARK("Dark"), HOT("Hot")
 }
 
 data class ExposureResult(val word: LightWord, val line: String)
 
-fun exposure(shutter: Shutter, iso: Int): ExposureResult {
-    if (shutter == "Auto") return ExposureResult(LightWord.AUTO, "EV:AUTO")
-    val denom = shutter.substringAfter("/").toDoubleOrNull() ?: 1000.0
-    val seconds = 1.0 / denom
-    val stops = log2(iso / 800.0) + log2(seconds / (1.0 / 1000.0))
-    val luma = (128.0 * 2.0.pow(stops)).roundToInt().coerceIn(0, 255)
+fun exposure(meanLuma: Int, clippedHighlightPercent: Float): ExposureResult {
+    if (meanLuma < 0) return ExposureResult(LightWord.UNKNOWN, "EV:--")
     return when {
-        stops > 1.15 -> {
-            val clip = ((stops - 0.4) * 3.0).coerceIn(0.5, 40.0)
+        clippedHighlightPercent >= 2f -> {
+            val clip = clippedHighlightPercent.coerceIn(0.5f, 100f)
             ExposureResult(LightWord.HOT, String.format(java.util.Locale.US, "EV:CLIP(%.1f%%)", clip))
         }
-        stops < -1.15 -> ExposureResult(LightWord.DARK, "EV:DARK($luma)")
-        else -> ExposureResult(LightWord.EVEN, "EV:OK($luma)")
+        meanLuma < 35 -> ExposureResult(LightWord.DARK, "EV:DARK($meanLuma)")
+        meanLuma > 215 -> ExposureResult(LightWord.HOT, "EV:BRIGHT($meanLuma)")
+        else -> ExposureResult(LightWord.EVEN, "EV:OK($meanLuma)")
     }
 }
 
