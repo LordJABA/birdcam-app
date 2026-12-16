@@ -115,15 +115,16 @@ fun BirdcamStudio(
     val open = tuneOpen || sheetOpen
     val dimmed = !tuneOpen && phase != CameraPhase.DISARMED
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BirdcamColors.Ink)
     ) {
-        // Camera Finder / Overlay Area - Fills Full Screen
+        // Camera Finder / Viewfinder Area - Scales to available space above panel
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .background(BirdcamColors.Ink)
         ) {
             // Background Camera Preview
@@ -174,7 +175,7 @@ fun BirdcamStudio(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 12.dp, bottom = if (open) 12.dp else 84.dp)
+                        .padding(12.dp)
                         .background(
                             BirdcamColors.Ink.copy(alpha = 0.78f),
                             RoundedCornerShape(100)
@@ -244,40 +245,34 @@ fun BirdcamStudio(
                     onDismiss = onWarnDismiss,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 11.dp, end = 11.dp, bottom = if (open) 11.dp else 84.dp)
+                        .padding(11.dp)
                 )
             }
         }
 
         // Dock Control Panel at Bottom
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
-            DockPanel(
-                open = open,
-                sheetOpen = sheetOpen,
-                phase = phase,
-                shutter = shutter,
-                iso = iso,
-                word = light.word.label,
-                diopter = diopter,
-                progress = progress,
-                marks = marks,
-                threshold = threshold,
-                delay = delay,
-                roi = roi,
-                sessionText = sessionText,
-                onShutterClick = onShutterClick,
-                onIsoClick = onIsoClick,
-                onFocusChange = onFocusChange,
-                onSenseChange = onSenseChange,
-                onDelayChange = onDelayChange,
-                onRoiChange = onRoiChange,
-                onArmClick = onArmClick
-            )
-        }
+        DockPanel(
+            open = open,
+            sheetOpen = sheetOpen,
+            phase = phase,
+            shutter = shutter,
+            iso = iso,
+            word = light.word.label,
+            diopter = diopter,
+            progress = progress,
+            marks = marks,
+            threshold = threshold,
+            delay = delay,
+            roi = roi,
+            sessionText = sessionText,
+            onShutterClick = onShutterClick,
+            onIsoClick = onIsoClick,
+            onFocusChange = onFocusChange,
+            onSenseChange = onSenseChange,
+            onDelayChange = onDelayChange,
+            onRoiChange = onRoiChange,
+            onArmClick = onArmClick
+        )
     }
 }
 
