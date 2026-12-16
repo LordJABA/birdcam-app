@@ -120,138 +120,141 @@ fun BirdcamStudio(
             .fillMaxSize()
             .background(BirdcamColors.Ink)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Camera Finder / Overlay Area
+        // Camera Finder / Overlay Area - Fills Full Screen
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BirdcamColors.Ink)
+        ) {
+            // Background Camera Preview
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Surface click overlay to toggle tuning
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(BirdcamColors.Ink)
-            ) {
-                // Background Camera Preview
-                AndroidView(
-                    factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (sheetOpen) {
+                            sheetOpen = false
+                        } else {
+                            tuneOpen = !tuneOpen
+                        }
+                        onPictureClick()
+                    }
+            )
 
-                // Surface click overlay to toggle tuning
+            // ROI Interactive Box Overlay
+            RoiInteractiveOverlay(
+                roi = roi,
+                phase = phase,
+                aimed = aimed,
+                isDragging = isDragging,
+                onRoiChange = { newRoi ->
+                    aimed = true
+                    onRoiChange(newRoi)
+                },
+                onDragStateChange = { dragging ->
+                    isDragging = dragging
+                }
+            )
+
+            // Dim overlay when armed and controls hidden
+            if (dimmed) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (sheetOpen) {
-                                sheetOpen = false
-                            } else {
-                                tuneOpen = !tuneOpen
-                            }
-                            onPictureClick()
-                        }
+                        .background(BirdcamColors.Ink.copy(alpha = 0.46f))
                 )
-
-                // ROI Interactive Box Overlay
-                RoiInteractiveOverlay(
-                    roi = roi,
-                    phase = phase,
-                    aimed = aimed,
-                    isDragging = isDragging,
-                    onRoiChange = { newRoi ->
-                        aimed = true
-                        onRoiChange(newRoi)
-                    },
-                    onDragStateChange = { dragging ->
-                        isDragging = dragging
-                    }
-                )
-
-                // Dim overlay when armed and controls hidden
-                if (dimmed) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(BirdcamColors.Ink.copy(alpha = 0.46f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(12.dp)
-                            .background(
-                                BirdcamColors.Ink.copy(alpha = 0.78f),
-                                RoundedCornerShape(100)
-                            )
-                            .border(1.dp, BirdcamColors.Line, RoundedCornerShape(100))
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "Dimmed",
-                            color = BirdcamColors.Paper,
-                            fontSize = 11.sp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 12.dp, bottom = if (open) 12.dp else 84.dp)
+                        .background(
+                            BirdcamColors.Ink.copy(alpha = 0.78f),
+                            RoundedCornerShape(100)
                         )
-                    }
-                }
-
-                // TopBar
-                TopBar(
-                    lensMm = lensMm,
-                    phase = phase,
-                    remain = remain,
-                    tuneOpen = tuneOpen,
-                    sheetOpen = sheetOpen,
-                    onLensClick = onLensClick,
-                    onEyeClick = {
-                        sheetOpen = false
-                        tuneOpen = !tuneOpen
-                    },
-                    onSlidersClick = {
-                        tuneOpen = true
-                        sheetOpen = !sheetOpen
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 9.dp, vertical = 9.dp)
-                )
-
-                // Toast message
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = lensNote.isNotEmpty(),
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 66.dp)
+                        .border(1.dp, BirdcamColors.Line, RoundedCornerShape(100))
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                BirdcamColors.Ink.copy(alpha = 0.85f),
-                                RoundedCornerShape(100)
-                            )
-                            .border(1.dp, BirdcamColors.Line, RoundedCornerShape(100))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = lensNote,
-                            color = BirdcamColors.Paper,
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-
-                // Camera Warning Banner
-                if (tuneOpen && warn) {
-                    WarningBanner(
-                        onDismiss = onWarnDismiss,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(11.dp)
+                    Text(
+                        text = "Dimmed",
+                        color = BirdcamColors.Paper,
+                        fontSize = 11.sp
                     )
                 }
             }
 
-            // Dock Control Panel
+            // TopBar
+            TopBar(
+                lensMm = lensMm,
+                phase = phase,
+                remain = remain,
+                tuneOpen = tuneOpen,
+                sheetOpen = sheetOpen,
+                onLensClick = onLensClick,
+                onEyeClick = {
+                    sheetOpen = false
+                    tuneOpen = !tuneOpen
+                },
+                onSlidersClick = {
+                    tuneOpen = true
+                    sheetOpen = !sheetOpen
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 9.dp, vertical = 9.dp)
+            )
+
+            // Toast message
+            androidx.compose.animation.AnimatedVisibility(
+                visible = lensNote.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 66.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(
+                            BirdcamColors.Ink.copy(alpha = 0.85f),
+                            RoundedCornerShape(100)
+                        )
+                        .border(1.dp, BirdcamColors.Line, RoundedCornerShape(100))
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = lensNote,
+                        color = BirdcamColors.Paper,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Camera Warning Banner
+            if (tuneOpen && warn) {
+                WarningBanner(
+                    onDismiss = onWarnDismiss,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 11.dp, end = 11.dp, bottom = if (open) 11.dp else 84.dp)
+                )
+            }
+        }
+
+        // Dock Control Panel at Bottom
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
             DockPanel(
                 open = open,
                 sheetOpen = sheetOpen,
@@ -669,7 +672,9 @@ fun DockPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.64f)
+            .then(
+                if (open) Modifier.fillMaxHeight(0.64f) else androidx.compose.ui.Modifier
+            )
             .background(BirdcamColors.Panel)
             .border(1.dp, BirdcamColors.Line)
     ) {
