@@ -185,6 +185,8 @@ class MainActivity : ComponentActivity() {
         updateSessionTelemetry()
 
         setContent {
+            val isPortrait = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            val previewAspectRatio = if (isPortrait) 9f / 16f else 16f / 9f
             val lens = LENSES.getOrNull(lensIndex % LENSES.size) ?: LENSES.first()
             val marks = marksFor(maxFocusDiopters)
             val focusProgress = diopterToSlider(currentFocusDiopters, marks)
@@ -194,6 +196,7 @@ class MainActivity : ComponentActivity() {
                     previewView = previewView,
                     lensName = lens.name,
                     lensMm = lens.mm,
+                    previewAspectRatio = previewAspectRatio,
                     phase = currentPhase,
                     remain = remainSeconds,
                     shutter = currentShutter,

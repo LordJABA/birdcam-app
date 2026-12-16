@@ -82,6 +82,7 @@ fun BirdcamStudio(
     previewView: PreviewView,
     lensName: String,
     lensMm: Int,
+    previewAspectRatio: Float,
     phase: CameraPhase,
     remain: Float,
     shutter: String,
@@ -155,6 +156,7 @@ fun BirdcamStudio(
             RoiInteractiveOverlay(
                 roi = roi,
                 phase = phase,
+                previewAspectRatio = previewAspectRatio,
                 aimed = aimed,
                 isDragging = isDragging,
                 onRoiChange = { newRoi ->
@@ -476,6 +478,7 @@ fun WarningBanner(
 fun RoiInteractiveOverlay(
     roi: Roi,
     phase: CameraPhase,
+    previewAspectRatio: Float,
     aimed: Boolean,
     isDragging: Boolean,
     onRoiChange: (Roi) -> Unit,
@@ -501,10 +504,19 @@ fun RoiInteractiveOverlay(
             }
     ) {
         if (containerSize.width > 0 && containerSize.height > 0) {
-            val leftPx = (roi.x / 100f) * containerSize.width
-            val topPx = (roi.y / 100f) * containerSize.height
-            val widthPx = (roi.w / 100f) * containerSize.width
-            val heightPx = (roi.h / 100f) * containerSize.height
+            val containerAspectRatio = containerSize.width / containerSize.height
+            val contentWidth = if (containerAspectRatio > previewAspectRatio) {
+                containerSize.height * previewAspectRatio
+            } else {
+                containerSize.width
+            }
+            val contentHeight = contentWidth / previewAspectRatio
+            val contentLeft = (containerSize.width - contentWidth) / 2f
+            val contentTop = (containerSize.height - contentHeight) / 2f
+            val leftPx = contentLeft + (roi.x / 100f) * contentWidth
+            val topPx = contentTop + (roi.y / 100f) * contentHeight
+            val widthPx = (roi.w / 100f) * contentWidth
+            val heightPx = (roi.h / 100f) * contentHeight
 
             // Outer Dimming + ROI Box Border + Handle Dots
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -557,8 +569,8 @@ fun RoiInteractiveOverlay(
                             onDragCancel = { currentOnDragStateChange(false) },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val dxPct = (dragAmount.x / containerSize.width) * 100f
-                                val dyPct = (dragAmount.y / containerSize.height) * 100f
+                                val dxPct = (dragAmount.x / contentWidth) * 100f
+                                val dyPct = (dragAmount.y / contentHeight) * 100f
                                 val updated = currentRoi
                                 currentOnRoiChange(clampRoi(Roi(
                                     x = updated.x + dxPct,
@@ -597,8 +609,8 @@ fun RoiInteractiveOverlay(
                                 onDragCancel = { currentOnDragStateChange(false) },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
-                                    val dxPct = (dragAmount.x / containerSize.width) * 100f
-                                    val dyPct = (dragAmount.y / containerSize.height) * 100f
+                                    val dxPct = (dragAmount.x / contentWidth) * 100f
+                                    val dyPct = (dragAmount.y / contentHeight) * 100f
                                     val updated = currentRoi
                                     currentOnRoiChange(clampRoi(resizeRoi(updated, corner, dxPct, dyPct)))
                                 }
