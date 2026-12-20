@@ -158,13 +158,21 @@ fun resizeRoi(start: Roi, corner: Corner, dx: Float, dy: Float): Roi {
         h += dy
     }
 
-    if (w < 10f) {
-        if (corner == Corner.NW || corner == Corner.SW) x -= (10f - w)
-        w = 10f
+    // Anchor the opposite edge: clamp the moving edge instead of letting
+    // clampRoi shift the whole box when a drag crosses the frame boundary.
+    val right = start.x + start.w
+    val bottom = start.y + start.h
+    if (corner == Corner.NW || corner == Corner.SW) {
+        x = x.coerceIn(0f, right - 10f)
+        w = right - x
+    } else {
+        w = w.coerceIn(10f, 100f - x)
     }
-    if (h < 10f) {
-        if (corner == Corner.NW || corner == Corner.NE) y -= (10f - h)
-        h = 10f
+    if (corner == Corner.NW || corner == Corner.NE) {
+        y = y.coerceIn(0f, bottom - 10f)
+        h = bottom - y
+    } else {
+        h = h.coerceIn(10f, 100f - y)
     }
 
     return Roi(x, y, w, h)
