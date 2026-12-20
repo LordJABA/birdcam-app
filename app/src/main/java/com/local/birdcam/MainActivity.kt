@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
     // Focus parameters
     private var minFocusMeters = 0.15f
-    private var maxFocusDiopters = 1f / 0.15f
+    private var maxFocusDiopters by mutableFloatStateOf(1f / 0.15f)
     private var hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
     // Compose Reactive State
@@ -130,8 +130,8 @@ class MainActivity : ComponentActivity() {
     private var fpsWindowStartMs = 0L
 
     // Lens handling
-    private val backLenses = mutableListOf<Pair<String, String>>()
-    private var lensIndex = 0
+    private val backLenses = androidx.compose.runtime.mutableStateListOf<Pair<String, String>>()
+    private var lensIndex by mutableIntStateOf(0)
 
     private val isArmed = AtomicBoolean(false)
     private val isCapturing = AtomicBoolean(false)

@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 
 enum class CameraPhase {
@@ -517,8 +519,8 @@ fun RoiInteractiveOverlay(
             val contentHeight = contentWidth / previewAspectRatio
             val contentLeft = (containerSize.width - contentWidth) / 2f
             val contentTop = (containerSize.height - contentHeight) / 2f
-            val leftPx = if (roi.w >= 100f) 0f else contentLeft + (roi.x / 100f) * contentWidth
-            val rightPx = if (roi.w >= 100f) containerSize.width else leftPx + (roi.w / 100f) * contentWidth
+            val leftPx = contentLeft + (roi.x / 100f) * contentWidth
+            val rightPx = leftPx + (roi.w / 100f) * contentWidth
             val topPx = contentTop + (roi.y / 100f) * contentHeight
             val bottomPx = topPx + (roi.h / 100f) * contentHeight
             val widthPx = rightPx - leftPx
@@ -531,6 +533,7 @@ fun RoiInteractiveOverlay(
 
                 // Draw dimming around ROI box
                 val path = Path().apply {
+                    fillType = PathFillType.EvenOdd
                     addRect(fullRect)
                     addRect(roiRect)
                 }
@@ -858,23 +861,24 @@ fun TunePanel(
 
             // Tick track labels
             val ticks = focusTicks(marks)
-            Box(
+            androidx.compose.foundation.layout.BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(16.dp)
             ) {
+                val labelWidth = 44.dp
                 for (tick in ticks) {
+                    val centerX = maxWidth * (tick.pct / 100f)
+                    val labelX = (centerX - labelWidth / 2)
+                        .coerceIn(0.dp, (maxWidth - labelWidth).coerceAtLeast(0.dp))
                     Text(
                         text = tick.label,
                         color = BirdcamColors.Faint,
                         fontSize = 10.sp,
-                        modifier = Modifier.align(
-                            when {
-                                tick.pct <= 5f -> Alignment.TopStart
-                                tick.pct >= 95f -> Alignment.TopEnd
-                                else -> Alignment.TopCenter
-                            }
-                        )
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .offset(x = labelX)
+                            .width(labelWidth)
                     )
                 }
             }
@@ -1067,28 +1071,28 @@ fun PrecisePanel(
 
             PercentRow(
                 label = "From the left",
-                value = roi.x.toInt(),
+                value = roi.x.roundToInt(),
                 min = 0,
                 max = 90,
                 onChange = { onRoiChange(clampRoi(roi.copy(x = it.toFloat()))) }
             )
             PercentRow(
                 label = "From the top",
-                value = roi.y.toInt(),
+                value = roi.y.roundToInt(),
                 min = 0,
                 max = 90,
                 onChange = { onRoiChange(clampRoi(roi.copy(y = it.toFloat()))) }
             )
             PercentRow(
                 label = "Width",
-                value = roi.w.toInt(),
+                value = roi.w.roundToInt(),
                 min = 10,
                 max = 100,
                 onChange = { onRoiChange(clampRoi(roi.copy(w = it.toFloat()))) }
             )
             PercentRow(
                 label = "Height",
-                value = roi.h.toInt(),
+                value = roi.h.roundToInt(),
                 min = 10,
                 max = 100,
                 onChange = { onRoiChange(clampRoi(roi.copy(h = it.toFloat()))) }
